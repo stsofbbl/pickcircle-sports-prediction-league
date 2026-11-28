@@ -95,6 +95,8 @@ function createSyncHarness({ loadedEventId = "", loadSnapshot, refreshError = nu
     koshienPhase2LoadRequest: null, koshienLaterLoadRequest: null,
     koshienPhase2DraftLoading: false, koshienLaterPhaseLoading: false,
     koshienPhase2DraftSaving: false, koshienLaterPhaseSaving: false, koshienLaterAdminSaving: "",
+    koshienStartRoundsSaving: false, koshienGameMultipliersSaving: false,
+    koshienStartRoundsMessage: "", koshienStartRoundsMessageKind: "",
     koshienPhase2DraftView: {}, koshienLaterPhaseView: {}, koshienOnlineRankingView: {},
     koshienPhase2DraftMessage: "", koshienPhase2DraftMessageKind: "",
     koshienLaterPhaseMessage: "", koshienLaterPhaseMessageKind: "",
@@ -418,4 +420,68 @@ test("current cancellation failure rolls back only unchanged optimistic results"
     assert.equal(c.state.event.results.matches[0].status,edit?"scheduled":"completed");
     assert.equal(c.state.event.results.matchMessage.type,"error");
   }
+});
+
+function teamSettingsHarness() {
+  const {context:c}=createSyncHarness();
+  const teams=Array.from({length:49},(_,i)=>"T"+i);
+  const rounds=Object.fromEntries(teams.map((team,i)=>[team,i<34?1:2]));
+  const multipliers=Object.fromEntries(teams.map(team=>[team,2]));
+  const createEvent=id=>({id,config:{teamMeta:Object.fromEntries(teams.map(team=>[team,{startRound:1,odds:3,gameMultiplier:1}]))}});
+  c.state.event=createEvent("event-id");
+  c.getTeams=()=>teams;
+  c.ensureKoshienStartRoundDraft=()=>rounds;
+  c.ensureKoshienGameMultiplierDraft=()=>multipliers;
+  c.koshienStartRoundCounts=()=>({1:34,2:15});
+  c.koshienRepresentativeKey=team=>team;
+  c.isOnlineKoshienStartRoundLocked=()=>false;
+  c.renderActiveEventManager=()=>{};
+  c.renderEvent=()=>{};
+  c.renderScoresOnly=()=>{};
+  const calls=[],pending=[];
+  for(const method of ["updateStartRounds","updateGameMultipliers","updateOdds"]){
+    c.window.YosoDataService.koshien[method]=payload=>{
+      calls.push([method,payload]);const d=deferred();pending.push(d);return d.promise;
+    };
+  }
+  vm.runInContext(section("async function saveKoshienStartRounds()", "\nfunction koshienTeamMetaEditor"),c);
+  return {c,teams,rounds,multipliers,createEvent,calls,pending};
+}
+test("late start-round and multiplier responses cannot edit the next workspace or clear its busy flag",async()=>{
+  for(const [method,flag] of [["saveKoshienStartRounds","koshienStartRoundsSaving"],["saveKoshienGameMultipliers","koshienGameMultipliersSaving"]]){
+    const h=teamSettingsHarness(),{c,pending}=h;
+    const old=c[method]();
+    c.invalidateOnlineKoshienScope();
+    c.state.event=h.createEvent("next");c.state.activeEventId="next";
+    const next=c[method](),request=c[flag];
+    assert.ok(request);
+    pending[0].resolve({count:49,startRoundsConfirmed:true});await old;
+    assert.equal(c[flag],request);
+    assert.equal(c.state.event.config.startRoundsConfirmed,undefined);
+    assert.equal(c.state.event.config.teamMeta.T48.startRound,1);
+    assert.equal(c.state.event.config.teamMeta.T48.gameMultiplier,1);
+    assert.equal(h.calls[0][1].eventId,"event-id");
+    assert.equal(h.calls[1][1].eventId,"next");
+    pending[1].resolve({count:49,startRoundsConfirmed:true});await next;
+    assert.equal(c[flag],false);
+    assert.equal(c.koshienStartRoundsMessageKind,"success");
+  }
+});
+test("team settings retain the exact submitted values despite subsequent draft edits",async()=>{
+  const h=teamSettingsHarness(),{c,pending}=h;
+  const rounds=c.saveKoshienStartRounds();h.rounds.T48=1;
+  pending[0].resolve({count:49,startRoundsConfirmed:true});await rounds;
+  assert.equal(c.state.event.config.teamMeta.T48.startRound,2);
+  const multipliers=c.saveKoshienGameMultipliers();h.multipliers.T48=4;
+  pending[1].resolve({count:49});await multipliers;
+  assert.equal(c.state.event.config.teamMeta.T48.gameMultiplier,2);
+});
+test("old odds and failed settings responses do not replace new workspace messages",async()=>{
+  const h=teamSettingsHarness(),{c,pending}=h;
+  const odds=c.saveKoshienOdds("T0"),rounds=c.saveKoshienStartRounds();
+  c.invalidateOnlineKoshienScope();c.actorId="another";
+  c.koshienStartRoundsMessage="new workspace";
+  pending[0].resolve({ok:true});pending[1].reject(Error("old error"));
+  await Promise.all([odds,rounds]);
+  assert.equal(c.koshienStartRoundsMessage,"new workspace");
 });
