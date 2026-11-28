@@ -294,10 +294,16 @@ test("failed old reopen cannot restore status and approvals into a different eve
 });
 test("old result refresh cannot report success after an ABA actor switch",async()=>{
   const {ctx,calls}=adminActionHarness();
-  let resolve;
-  ctx.loadKoshienOnlineState=()=>{ctx.scopeVersion++;return new Promise(r=>resolve=r);};
+  let resolve, markStarted;
+  const started = new Promise(r => markStarted = r);
+  ctx.loadKoshienOnlineState=()=>{
+    ctx.scopeVersion++;
+    const pending = new Promise(r=>resolve=r);
+    markStarted();
+    return pending;
+  };
   const task=ctx.finalizeKoshienOnlineAsAdmin();
-  await Promise.resolve();
+  await Promise.race([started, task.then(()=>{throw new Error("strict reload never started");})]);
   assert.ok(resolve);
   ctx.actorId="other";ctx.scopeVersion++;
   ctx.actorId="owner";ctx.scopeVersion++;
