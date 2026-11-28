@@ -5793,11 +5793,10 @@ function validateKoshienMatchResult(match) {
 async function saveKoshienMatchResult(matchId) {
   const importApi = window.YosoJhbfResults;
   const importScope = importApi?.captureImportScope?.();
-  const eventId = String(state.event?.id || "");
-  const userId = String(currentAuthUser()?.id || "");
-  const leagueId = String(onlineLeagueId || "");
-  const scopeIsCurrent = () => String(state.event?.id || "") === eventId
-    && String(currentAuthUser()?.id || "") === userId && String(onlineLeagueId || "") === leagueId
+  const targetEvent = state.event;
+  const scope = captureOnlineKoshienScope();
+  const scopeIsCurrent = () => state.event === targetEvent
+    && isOnlineKoshienScopeCurrent(scope)
     && (!importScope?.eventId || importApi.isImportScopeCurrent(importScope));
   const match = koshienMatchById(matchId);
   if (!match) return false;

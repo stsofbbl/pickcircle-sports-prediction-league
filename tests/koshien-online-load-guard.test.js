@@ -485,3 +485,56 @@ test("old odds and failed settings responses do not replace new workspace messag
   await Promise.all([odds,rounds]);
   assert.equal(c.koshienStartRoundsMessage,"new workspace");
 });
+
+
+function matchSaveHarness() {
+  const {context:c}=createSyncHarness();
+  const calls=[],pending=deferred();
+  c.state.event.results.matches=[{id:"m",round:"R1",match_no:1}];
+  c.window.YosoKoshienResults={
+    inferMatchWinner:()=>"A",
+    completeMatch:match=>({match:{...match,status:"completed"}}),
+    advanceOfficialWinner:()=>({ok:true}),
+  };
+  c.koshienMatchById=id=>c.state.event.results.matches.find(match=>match.id===id);
+  c.validateKoshienMatchResult=()=>({ok:true});
+  c.applyKoshienMatchFinishes=()=>{};
+  c.setKoshienMatchMessage=(...args)=>calls.push(args);
+  c.koshienRoundLabel=value=>value;
+  c.renderScoresOnly=()=>{};
+  c.renderActiveEventManager=()=>{};
+  c.saveKoshienOnlineNow=()=>pending.promise;
+  c.refreshKoshienPhase2DraftState=()=>calls.push("phase2");
+  c.refreshKoshienLaterPhaseState=()=>calls.push("later");
+  c.koshienSaveOutcomeMessage=()=>"saved";
+  c.koshienStructuredSaveErrorMessage=error=>error.message;
+  vm.runInContext(section("async function saveKoshienMatchResult(", "\nfunction hasPreparedKoshienDownstream"),c);
+  return {c,calls,pending};
+}
+
+test("match save ignores stale success and failure after ABA actor switch or event replacement",async()=>{
+  for(const replaceEvent of [false,true]){
+    for(const fail of [false,true]){
+      const {c,calls,pending}=matchSaveHarness();
+      const task=c.saveKoshienMatchResult("m");
+      if(replaceEvent){
+        c.state.event={...c.state.event,results:{matches:[]}};
+      }else{
+        c.invalidateOnlineKoshienScope();c.actorId="other";
+        c.invalidateOnlineKoshienScope();c.actorId="user-id";
+      }
+      calls.length=0;
+      if(fail)pending.reject(Error("old failure"));else pending.resolve({ok:true});
+      assert.equal(await task,false);
+      assert.deepEqual(calls,[]);
+    }
+  }
+});
+
+test("current match save still refreshes phases and reports the save outcome",async()=>{
+  const {c,calls,pending}=matchSaveHarness();
+  const task=c.saveKoshienMatchResult("m");
+  calls.length=0;pending.resolve({ok:true});
+  assert.equal(await task,true);
+  assert.deepEqual(calls,["phase2","later",["saved","success"]]);
+});
