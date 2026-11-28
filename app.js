@@ -1781,6 +1781,10 @@ function invalidateOnlineKoshienScope({ clearWorkspace = false, clearIdentity = 
   koshienPhase2DraftSaving = false;
   koshienLaterPhaseSaving = false;
   koshienLaterAdminSaving = "";
+  koshienStartRoundsSaving = false;
+  koshienGameMultipliersSaving = false;
+  koshienStartRoundsMessage = "";
+  koshienStartRoundsMessageKind = "";
   koshienPhase2DraftView = { available: false, eventId: "", formalDraftExists: false, loadedFromDb: false, status: "not_ready" };
   koshienLaterPhaseView = { eventId: "", loadedFromDb: false, rounds: {}, teams: [] };
   koshienOnlineRankingView = { eventId: "", loadedFromDb: false, members: [], players: [], scores: [] };
@@ -3939,21 +3943,27 @@ async function saveKoshienStartRounds() {
     return;
   }
 
-  koshienStartRoundsSaving = true;
+  const scope = captureOnlineKoshienScope();
+  const targetEvent = state.event;
+  if (!scope.userId || !scope.leagueId || !scope.eventId || targetEvent.id !== scope.eventId) return;
+  const request = { scope };
+  const current = () => koshienStartRoundsSaving === request && state.event === targetEvent && isOnlineKoshienScopeCurrent(scope);
+  koshienStartRoundsSaving = request;
   koshienStartRoundsMessage = "49校の開始ラウンドを保存しています…";
   koshienStartRoundsMessageKind = "pending";
   renderActiveEventManager();
   try {
     const saved = await window.YosoDataService?.koshien?.updateStartRounds?.({
-      eventId: state.event.id,
+      eventId: scope.eventId,
       rows,
     });
+    if (!current()) return;
     if (Number(saved?.count) !== 49 || saved?.startRoundsConfirmed !== true) {
       throw new Error("49校の開始ラウンドを確定できませんでした。");
     }
-    teams.forEach((team) => {
-      state.event.config.teamMeta[team].startRound = Number(rounds[team]) === 2 ? 2 : 1;
-      state.event.config.teamMeta[team].representativeKey = koshienRepresentativeKey(team);
+    teams.forEach((team, index) => {
+      targetEvent.config.teamMeta[team].startRound = rows[index].startRound;
+      targetEvent.config.teamMeta[team].representativeKey = rows[index].representativeKey;
     });
     state.event.config.startRoundsConfirmed = true;
     state.event.config.startRoundsConfirmedAt = new Date().toISOString();
@@ -3967,11 +3977,14 @@ async function saveKoshienStartRounds() {
       : "正式な開始ラウンドを49校へ反映しました。";
     koshienStartRoundsMessageKind = "success";
   } catch (error) {
+    if (!current()) return;
     koshienStartRoundsMessage = error?.message || "開始ラウンドを保存できませんでした。";
     koshienStartRoundsMessageKind = "error";
   } finally {
-    koshienStartRoundsSaving = false;
-    renderActiveEventManager();
+    if (koshienStartRoundsSaving === request) {
+      koshienStartRoundsSaving = false;
+      if (isOnlineKoshienScopeCurrent(scope)) renderActiveEventManager();
+    }
   }
 }
 
@@ -3991,17 +4004,25 @@ async function saveKoshienOdds(team) {
     renderActiveEventManager();
     return;
   }
+  const scope = captureOnlineKoshienScope();
+  const targetEvent = state.event;
+  if (!scope.userId || !scope.leagueId || !scope.eventId || targetEvent.id !== scope.eventId) return;
+  const odds = Number(meta.odds) > 0 ? Number(meta.odds) : 1;
+  const current = () => state.event === targetEvent && isOnlineKoshienScopeCurrent(scope)
+    && (Number(targetEvent.config.teamMeta?.[team]?.odds) > 0 ? Number(targetEvent.config.teamMeta[team].odds) : 1) === odds;
   try {
     await window.YosoDataService?.koshien?.updateOdds?.({
-      eventId: state.event.id,
+      eventId: scope.eventId,
       rows: [{
         representativeKey,
-        odds: Number(meta.odds) > 0 ? Number(meta.odds) : 1,
+        odds,
       }],
     });
+    if (!current()) return;
     koshienStartRoundsMessage = `${team}のオッズを保存しました。`;
     koshienStartRoundsMessageKind = "success";
   } catch (error) {
+    if (!current()) return;
     koshienStartRoundsMessage = error?.message || `${team}のオッズを保存できませんでした。`;
     koshienStartRoundsMessageKind = "error";
   }
@@ -4036,18 +4057,24 @@ async function saveKoshienGameMultipliers() {
     renderActiveEventManager();
     return;
   }
-  koshienGameMultipliersSaving = true;
+  const scope = captureOnlineKoshienScope();
+  const targetEvent = state.event;
+  if (!scope.userId || !scope.leagueId || !scope.eventId || targetEvent.id !== scope.eventId) return;
+  const request = { scope };
+  const current = () => koshienGameMultipliersSaving === request && state.event === targetEvent && isOnlineKoshienScopeCurrent(scope);
+  koshienGameMultipliersSaving = request;
   koshienStartRoundsMessage = "49校の倍率を保存しています…";
   koshienStartRoundsMessageKind = "pending";
   renderActiveEventManager();
   try {
     const saved = await window.YosoDataService?.koshien?.updateGameMultipliers?.({
-      eventId: state.event.id,
+      eventId: scope.eventId,
       rows,
     });
+    if (!current()) return;
     if (Number(saved?.count) !== 49) throw new Error("49校の倍率を保存できませんでした。");
-    teams.forEach((team) => {
-      state.event.config.teamMeta[team].gameMultiplier = multipliers[team];
+    teams.forEach((team, index) => {
+      targetEvent.config.teamMeta[team].gameMultiplier = rows[index].gameMultiplier;
     });
     syncActiveEvent();
     saveLocalStateOnly();
@@ -4057,12 +4084,15 @@ async function saveKoshienGameMultipliers() {
     koshienStartRoundsMessage = `49校の倍率を保存しました（設定済み ${configuredCount}校）。`;
     koshienStartRoundsMessageKind = "success";
   } catch (error) {
+    if (!current()) return;
     koshienStartRoundsMessage = error?.message || "倍率を保存できませんでした。";
     koshienStartRoundsMessageKind = "error";
   } finally {
-    koshienGameMultipliersSaving = false;
+    if (koshienGameMultipliersSaving === request) {
+      koshienGameMultipliersSaving = false;
+      if (isOnlineKoshienScopeCurrent(scope)) renderActiveEventManager();
+    }
   }
-  renderActiveEventManager();
 }
 
 function koshienTeamMetaEditor(teams, canEditSettings) {

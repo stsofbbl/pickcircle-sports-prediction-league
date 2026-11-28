@@ -45,6 +45,7 @@ let onlineKoshienScopeVersion=0,pendingKoshienLoadPromise=null,pendingKoshienLoa
 let koshienPhase2LoadRequest=null,koshienLaterLoadRequest=null,koshienPhase2DraftLoading=false,koshienLaterPhaseLoading=false,koshienPhase2DraftSaving=false,koshienLaterPhaseSaving=false,koshienLaterAdminSaving="";
 let koshienPhase2DraftView={},koshienLaterPhaseView={},koshienOnlineRankingView={};
 let koshienPhase2DraftMessage="",koshienPhase2DraftMessageKind="",koshienLaterPhaseMessage="",koshienLaterPhaseMessageKind="";
+let koshienStartRoundsSaving=false,koshienGameMultipliersSaving=false,koshienStartRoundsMessage="",koshienStartRoundsMessageKind="";
 let state={events:[]},onlineLeagueMembers=[],onlineLeagueAdminMessage="",onlineKoshienEventId="",koshienLaterPreviewState=null,clubPathwayState={};
 function createOnlineWorkspaceState(){return {events:[],participants:[]};}
 function renderAuthState(){}
