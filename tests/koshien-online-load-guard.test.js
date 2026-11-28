@@ -538,3 +538,70 @@ test("current match save still refreshes phases and reports the save outcome",as
   assert.equal(await task,true);
   assert.deepEqual(calls,["phase2","later",["saved","success"]]);
 });
+
+
+function leagueAdminHarness() {
+  const {context:c}=createSyncHarness();
+  const calls=[],pending=[];
+  c.onlineLeagueAdminSaving=null;
+  c.onlineLeagueAdminMessage="";
+  c.onlineLeagueMembers=[{userId:"member",displayName:"Member"}];
+  c.isClubOwner=()=>true;c.isClubAdmin=()=>true;
+  c.window.confirm=()=>true;
+  c.renderLeagueAdminManager=()=>calls.push("renderManager");
+  c.renderAuthState=()=>calls.push("renderAuth");
+  c.loadKoshienOnlineState=({expectedLeagueId})=>{
+    calls.push(["reload",expectedLeagueId]);c.onlineKoshienScopeVersion++;
+    return Promise.resolve({ok:true});
+  };
+  c.applyOnlineAuthUser=user=>calls.push(["apply",user.id]);
+  c.window.YosoDataService.auth={currentUser:()=>Promise.resolve({id:c.actorId})};
+  c.window.YosoDataService.league={};
+  for(const method of ["manageAdmin","removeMember"]){
+    c.window.YosoDataService.league[method]=payload=>{
+      calls.push([method,payload]);const d=deferred();pending.push(d);return d.promise;
+    };
+  }
+  vm.runInContext(section("function onlineLeagueAdminBusy()", "\nfunction renderTemplates()"),c);
+  return {c,calls,pending};
+}
+
+test("old member removal cannot replace a new club message or release a newer request",async()=>{
+  const {c,calls,pending}=leagueAdminHarness();
+  const button={dataset:{leagueMemberRemove:"member"}};
+  const old=c.removeLeagueMember(button);
+  c.invalidateOnlineKoshienScope();c.onlineLeagueId="next-club";
+  const next=c.removeLeagueMember(button),request=c.onlineLeagueAdminSaving;
+  calls.length=0;pending[0].resolve({});await old;
+  assert.equal(c.onlineLeagueAdminSaving,request);
+  assert.deepEqual(calls,[]);
+  pending[1].resolve({});await next;
+  assert.equal(c.onlineLeagueAdminSaving,null);
+  assert.equal(c.onlineLeagueAdminMessage,"Memberさんを削除しました。");
+  assert.deepEqual(calls,[["reload","next-club"],"renderAuth","renderManager"]);
+});
+
+test("role change ignores an auth lookup that completes after ABA actor switch",async()=>{
+  const {c,calls,pending}=leagueAdminHarness();
+  const auth=deferred(),started=deferred();
+  c.window.YosoDataService.auth.currentUser=()=>{started.resolve();return auth.promise;};
+  const task=c.changeLeagueAdminRole({dataset:{leagueAdminToggle:"member",makeAdmin:"true"}});
+  pending[0].resolve({});
+  await Promise.race([started.promise,task.then(()=>{throw Error("auth lookup never started");})]);
+  c.invalidateOnlineKoshienScope();c.actorId="other";
+  c.invalidateOnlineKoshienScope();c.actorId="user-id";
+  c.onlineLeagueAdminMessage="new";
+  calls.length=0;auth.resolve({id:"user-id"});await task;
+  assert.equal(c.onlineLeagueAdminMessage,"new");
+  assert.deepEqual(calls,[]);
+});
+
+test("role change rejects unexpected auth identity without applying it",async()=>{
+  const {c,calls,pending}=leagueAdminHarness();
+  c.window.YosoDataService.auth.currentUser=()=>Promise.resolve({id:"other"});
+  const task=c.changeLeagueAdminRole({dataset:{leagueAdminToggle:"member",makeAdmin:"true"}});
+  pending[0].resolve({});await task;
+  assert.equal(c.onlineLeagueAdminMessage,"ログイン状態を再確認してください。");
+  assert.equal(calls.some(row=>row[0]==="apply"||row[0]==="reload"),false);
+  assert.equal(c.onlineLeagueAdminSaving,null);
+});
