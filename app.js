@@ -4632,8 +4632,48 @@ function isProtectedOnlineKoshienEvent(event) {
 
 let koshienAdminFinalizeBusy = false;
 
+function koshienResultOperationBusy() {
+  return !!koshienAdminFinalizeBusy && isOnlineKoshienScopeCurrent(koshienAdminFinalizeBusy.scope);
+}
+
+function beginKoshienResultOperation() {
+  const scope = captureOnlineKoshienScope();
+  if (koshienResultOperationBusy() || !scope.userId || !scope.leagueId
+    || !scope.eventId || String(state.event?.id || "") !== scope.eventId) return null;
+  const request = { scope };
+  koshienAdminFinalizeBusy = request;
+  return request;
+}
+
+function isKoshienResultOperationCurrent(request) {
+  return koshienAdminFinalizeBusy === request && isOnlineKoshienScopeCurrent(request.scope);
+}
+
+async function reloadKoshienResultOperation(request) {
+  if (!isKoshienResultOperationCurrent(request)) return null;
+  const scope = request.scope;
+  const pending = loadKoshienOnlineState({ force: true, exactEventId: scope.eventId, expectedLeagueId: scope.leagueId });
+  // The strict reload advances the read generation synchronously. Adopt only
+  // that generation, not a different actor/club/event or a later reload.
+  const next = captureOnlineKoshienScope();
+  if (Object.keys(scope).some(key => key !== "version" && scope[key] !== next[key])
+    || (next.version !== scope.version && next.version !== scope.version + 1)) {
+    await pending;
+    return null;
+  }
+  request.scope = next;
+  const snapshot = await pending;
+  return isKoshienResultOperationCurrent(request) ? snapshot : null;
+}
+
+function finishKoshienResultOperation(request) {
+  if (koshienAdminFinalizeBusy !== request) return;
+  koshienAdminFinalizeBusy = false;
+  if (isOnlineKoshienScopeCurrent(request.scope)) render();
+}
+
 async function finalizeKoshienOnlineAsAdmin() {
-  if (koshienAdminFinalizeBusy || !isCurrentUserAdmin()) return;
+  if (koshienResultOperationBusy() || !isCurrentUserAdmin()) return;
   const eventId = String(state.event?.id || "");
   if (!currentAuthUser() || !eventId
     || String(loadedKoshienOnlineEventId || "") !== eventId
@@ -4653,24 +4693,25 @@ async function finalizeKoshienOnlineAsAdmin() {
     return;
   }
   if (!window.confirm("保存済みの全48試合と得点を確認し、大会結果をオンラインで確定しますか？")) return;
-  koshienAdminFinalizeBusy = true;
+  const request = beginKoshienResultOperation();
+  if (!request) return;
   try {
     const response = await service.finalizeAdminResults(eventId, loadedKoshienResultRevision);
+    if (!isKoshienResultOperationCurrent(request)) return;
     if (response?.event_status !== "finalized") throw new Error("確定結果を確認できませんでした。");
-    if (String(state.event?.id || "") !== eventId) return;
-    const snapshot = await loadKoshienOnlineState({ force: true });
+    const snapshot = await reloadKoshienResultOperation(request);
+    if (!isKoshienResultOperationCurrent(request)) return;
     if (!snapshot?.ok || String(state.event?.id || "") !== eventId
       || !isResultFinalized(state.event)) {
       throw new Error("確定処理の結果を再取得できませんでした。画面を再読込してください。");
     }
     setKoshienMatchMessage("大会結果がオンラインで確定しました。", "success");
   } catch (error) {
-    if (String(state.event?.id || "") === eventId) {
+    if (isKoshienResultOperationCurrent(request)) {
       setKoshienMatchMessage(error?.message || "オンライン確定に失敗しました。", "error");
     }
   } finally {
-    koshienAdminFinalizeBusy = false;
-    if (String(state.event?.id || "") === eventId) render();
+    finishKoshienResultOperation(request);
   }
 }
 
@@ -5422,13 +5463,16 @@ function resultFlowMessage() {
 async function reopenFinalizedResults() {
   if (!isCurrentUserAdmin() || !isResultFinalized(state.event)) return;
   const archived = state.event.status === "archive";
+  const shouldSaveOnline = baseTemplateId(state.event?.templateId) === "koshien"
+    && window.YosoDataService?.shouldAutoSaveKoshien?.();
+  if (shouldSaveOnline && koshienResultOperationBusy()) return;
   if (!window.confirm(archived
     ? "アーカイブと結果確定を取り消しますか？大会は結果待ちに戻り、自動同期の対象に戻ります。入力済みの試合結果は残ります。"
     : "大会全体の結果確定を取り消しますか？入力済みの試合結果は残り、承認だけがリセットされます。")) return;
   const previousStatus = state.event.status;
   const previousFlow = JSON.parse(JSON.stringify(state.event.resultFlow || createResultFlow()));
-  const shouldSaveOnline = baseTemplateId(state.event?.templateId) === "koshien"
-    && window.YosoDataService?.shouldAutoSaveKoshien?.();
+  const request = shouldSaveOnline ? beginKoshienResultOperation() : null;
+  if (shouldSaveOnline && !request) return;
   const applyReopenedState = () => {
     state.event.status = "resultWait";
     state.event.resultFlow.status = "none";
@@ -5444,9 +5488,11 @@ async function reopenFinalizedResults() {
       if (!window.YosoDataService?.koshien?.reopenKoshienResults) {
         throw new Error("結果確定取消のDB更新機能を利用できません。");
       }
-      const reopenedEventId = String(state.event.id);
+      const reopenedEventId = request.scope.eventId;
       await window.YosoDataService.koshien.reopenKoshienResults(reopenedEventId);
-      const snapshot = await loadKoshienOnlineState({ force: true });
+      if (!isKoshienResultOperationCurrent(request)) return;
+      const snapshot = await reloadKoshienResultOperation(request);
+      if (!isKoshienResultOperationCurrent(request)) return;
       if (!snapshot?.ok || String(state.event?.id || "") !== reopenedEventId
         || state.event.status !== "resultWait"
         || state.event.resultFlow?.status !== "none"
@@ -5458,12 +5504,21 @@ async function reopenFinalizedResults() {
     }
     setKoshienMatchMessage("大会全体の結果確定を取り消しました。必要な結果を修正して再提出してください。", "success");
   } catch (error) {
-    state.event.status = previousStatus;
-    state.event.resultFlow = previousFlow;
-    if (!shouldSaveOnline) saveLocalStateOnly();
-    setKoshienMatchMessage(error?.message || "結果確定を取り消せませんでした。", "error");
+    if (shouldSaveOnline) {
+      if (!isKoshienResultOperationCurrent(request)) return;
+      // Online reopen never mutates optimistically: preserve the server snapshot
+      // instead of rolling an unrelated or newer event back to old local data.
+      setKoshienMatchMessage(error?.message || "結果確定を取り消せませんでした。再読込してください。", "error");
+    } else {
+      state.event.status = previousStatus;
+      state.event.resultFlow = previousFlow;
+      saveLocalStateOnly();
+      setKoshienMatchMessage(error?.message || "結果確定を取り消せませんでした。", "error");
+    }
+  } finally {
+    if (shouldSaveOnline) finishKoshienResultOperation(request);
+    else render();
   }
-  render();
 }
 
 function updatePresetSummary() {
