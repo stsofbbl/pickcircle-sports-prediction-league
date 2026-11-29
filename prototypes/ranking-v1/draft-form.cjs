@@ -63,14 +63,21 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
  function value(){return normalizeDraft({name:name.value,sportType:sport.value,deadline:fromJstLocal(deadline.value),candidates:rows.map(x=>({id:x.id,label:x.label.value,multiplierTenths:multiplierTenths(x.multiplier.value)}))});}
  function update(){
   append.disabled=rows.length>=128;rows.forEach(x=>{x.remove.disabled=rows.length<=4;});
-  try{value();save.disabled=false;status.textContent="";}catch(_){save.disabled=true;status.textContent="大会名・締切・4件以上の重複しない候補と倍率を確認してください。";}
+  try{
+   const data=value();
+   // Local UX guard only. The database still authoritatively checks time.
+   if(Date.parse(data.deadline)<=Date.now()){
+    save.disabled=true;status.textContent="締切は未来の日時を指定してください。端末の時計も確認してください。";return null;
+   }
+   save.disabled=false;status.textContent="";return data;
+  }catch(_){save.disabled=true;status.textContent="大会名・締切・4件以上の重複しない候補と倍率を確認してください。";return null;}
  }
  const candidates=initial?.config?.candidates||Array.from({length:4},()=>({id:newId(),label:"",multiplierTenths:10}));
  candidates.forEach(row);
  form.addEventListener("input",update);
  form.addEventListener("submit",event=>{
   event.preventDefault();if(!active()||!form.isConnected)return;
-  update();if(save.disabled)return;const data=value();save.disabled=true;submit(data);
+  const data=update();if(!data)return;save.disabled=true;submit(data);
  });
  update();return form;
 }
