@@ -26,3 +26,6 @@ PR #60 の実HTTP検証で 40001 を明示した業務競合がタイムアウ�
 - 信頼できるローカル端末のpsqlから、承認済みの書込停止期間のsourceと隔離restoreそれぞれに同一SQLを実行する。接続先は利用者がローカル環境で設定し、認証情報は出力しない。例: `psql -X -qAt -v ON_ERROR_STOP=1 -c 'BEGIN READ ONLY; SET LOCAL search_path=pg_catalog;' -f supabase/release-candidates/koshien-http-conflict/restore-catalog-fingerprint.sql -c 'ROLLBACK;' > private-catalog.txt`。両ファイルは暗号化/アクセス制限されたrepo外に置き、差分をローカル比較する。空出力、欠落分類、件数/指紋差異は要レビュー。管理schema/roleの環境差も記録し、安易に一致扱いしない。
 - PostgreSQL 16+のcatalogを使用する。元/復元先は原則同じバージョン・拡張・同じsearch_path、同等の権限で比較する。ACLの表現や列番号、内部のdeparse差異でも不一致となり得る。指紋は簡易比較であり、完全schema等価性、テーブルデータ・sequence現在値、全role・全型・cron/job設定・Auth/Storage全設定・Edge/Vault/鍵の検証ではない。既存data-fingerprint、実データ/復元/外部設定の検査を別途実施する。バックアップ作成・復元・本番SQL適用を行うものではない。
 - 使い捨て既存CI DBのprobeで同じSQLを2回実行し、一時的なanon EXECUTEとRLS変更による2分類の差異、savepoint rollback後の一致を確認する。実バックアップは未取得。
+
+### 合成データでの論理バックアップ復元リハーサル
+既存の使い捨てCI PostgreSQL内で、#62適用済みの合成fixtureを実際の `pg_dump --format=custom` で取得し、別の新規DBへ `pg_restore --single-transaction --exit-on-error` する。18分類のcatalog、全fixture publicテーブルの件数/指紋、5 RPC preflightを比較し、復元側だけでrollback後の5/5とデータ一致を確認する。GitHub-hosted Actionsの固定DB名/ローカルsocketに限定し、本番データ・資格情報・外部DBを使用しない。一時ファイルはCIの非公開一時領域に保存し、終了時に消去する。同一clusterのroleを利用するためroleのbackup/restore、完全Supabase schema、managed services、Auth/Storage、実本番backupの代替ではない。
