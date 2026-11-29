@@ -52,10 +52,15 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     }
     const b=add(form,"button",kind==="own"?"予想を保存":"公式結果を確認");
     b.type="submit";b.dataset.action=kind==="own"?"save":"review-result";
+    const feedback=add(form,"p");feedback.dataset.pickFeedback=kind;feedback.setAttribute("role","status");
     const chosen=()=>selects.map(s=>s.value);
     function update(){
       const values=chosen();
-      b.disabled=busy||values.some(v=>!v)||new Set(values).size!==4;
+      const filled=values.filter(Boolean);
+      const duplicate=new Set(filled).size!==filled.length;
+      b.disabled=busy||filled.length!==4||duplicate;
+      feedback.textContent=duplicate?"同じ候補は複数の順位に選べません。":filled.length!==4?`あと${4-filled.length}枠を選択してください。`:"4枠の選択が完了しました。";
+      selects.forEach(field=>field.setAttribute("aria-invalid",duplicate&&field.value&&values.filter(v=>v===field.value).length>1?"true":"false"));
     }
     selects.forEach(s=>s.addEventListener("change",update));update();
     const epoch=renderEpoch;
@@ -77,7 +82,9 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     button(root,"再取得","refresh",()=>controller.refresh(),busy);
     if(!v){add(root,"p","大会情報を取得してください。");return;}
     add(root,"h2",v.name);add(root,"p",v.statusLabel);
-    add(root,"p","締切："+v.deadline);
+    const deadline=add(root,"p");
+    const time=add(deadline,"time",new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Tokyo"}).format(new Date(v.deadline))+"（日本時間）");
+    deadline.prepend("締切：");time.dateTime=v.deadline;
     if(v.actions.save){
       add(root,"h3","あなたの予想");
       orderForm(root,v,"own",v.ownPrediction,p=>controller.save(p),busy);
@@ -124,8 +131,15 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     if(v.result){
       add(root,"h3","公式結果");const ol=add(root,"ol");v.result.forEach(p=>add(ol,"li",p.label));
       add(root,"h3","ランキング");
-      const list=add(root,"ol");
-      v.ranking.forEach(r=>add(list,"li",r.rank+"位 "+r.name+" "+r.score+"pt"));
+      // Use the server rank, including ties, not the browser's ordinal list marker.
+      const list=add(root,"ul");list.className="ranking-v1-score-list";
+      v.ranking.forEach(r=>{
+        const row=add(list,"li");
+        const detail=add(row,"details");
+        add(detail,"summary",r.rank+"位 "+r.name+" "+r.score+"pt");
+        const breakdown=add(detail,"ul");
+        r.detail.forEach(d=>add(breakdown,"li",d.label+"：予想"+d.predictedRank+"位 / 結果"+(d.actualRank===null?"圏外":d.actualRank+"位")+" / "+d.basePoints+"pt × "+d.multiplier+" = "+d.score+"pt"));
+      });
     }
   }
   render();

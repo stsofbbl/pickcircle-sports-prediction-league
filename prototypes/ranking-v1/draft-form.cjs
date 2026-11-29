@@ -23,6 +23,7 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
  const name=input(form,"大会名","name",initial?.name||"");name.maxLength=120;
  const sport=input(form,"競技コード（例：baseball）","sport",initial?.sportType||"baseball");sport.maxLength=32;
  const deadline=input(form,"締切（例：2027-01-01T12:00:00+09:00）","deadline",initial?.deadline||"");
+ deadline.autocomplete="off";deadline.spellcheck=false;deadline.autocapitalize="off";
  const table=add(form,"div"),rows=[];
  const status=add(form,"p");status.setAttribute("role","status");
  function control(target,label,action,fn){
