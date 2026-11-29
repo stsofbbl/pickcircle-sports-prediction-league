@@ -26,12 +26,11 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     finally{if(current(version)){busy=false;render();}}
   }
   async function catalog(){
-    if(pending)return;
     mode="catalog";controller.select(scope());
     await perform(async()=>{await controller.list();});
   }
   function selectEvent(id){
-    if(pending||!context||busy)return;
+    if(!context||busy||pending?.id===id)return;
     mode="event";controller.select(scope(id));
     void perform(async()=>{await controller.refresh();});
   }
@@ -53,8 +52,12 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       journal.complete(context,request);pending=null;mode="event";
     });
   }
+  function showPending(){
+    if(!pending||!context||busy||controller.getState().busy)return;
+    mode="pending";pending.checked=false;controller.select(scope(pending.id));render();
+  }
   function verifyPending(){
-    if(!pending)return;
+    if(mode!=="pending"||!pending)return;
     const request=pending;request.checked=false;
     void perform(async version=>{
       try{
@@ -73,7 +76,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     });
   }
   function retryPending(){
-    if(!pending?.checked||!context?.canManage)return;
+    if(mode!=="pending"||!pending?.checked||!context?.canManage)return;
     const request=pending;request.checked=false;
     void perform(async version=>{
       await controller.createDraft(request.input);
@@ -91,9 +94,12 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       add(root,"p","作成ID："+pending.id);
       button(root,"同じ大会を再取得","verify-creation",verifyPending);
       if(pending.checked)button(root,"同じID・内容で再試行","retry-creation",retryPending);
+      add(root,"p","作成確認が終わるまで新しい大会は作成できません。既存の別大会は利用できます。");
+      button(root,"既存大会の一覧を見る","browse-existing",()=>{pending.checked=false;void catalog();});
       return;
     }
     if(mode==="event"){
+      if(pending)button(root,"未確認の大会作成に戻る","resume-creation",showPending);
       button(root,"大会一覧に戻る","back-catalog",()=>{if(!controller.getState().busy)void catalog();});
       const child=add(root,"section");panel=mountRankingPanel(child,controller,{newId});return;
     }
@@ -105,13 +111,20 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       return;
     }
     add(root,"h2","大会一覧");
+    if(pending){
+      add(root,"p","未確認の大会作成があります。新規作成は停止しています。");
+      button(root,"未確認の大会作成に戻る","resume-creation",showPending);
+    }
     button(root,"大会一覧を再取得","reload-catalog",()=>{void catalog();});
     const list=controller.getState().catalog;
     if(!list){add(root,"p","大会一覧を取得してください。");return;}
     if(list.truncated)add(root,"p","大会一覧は最大100件です。すべての大会を表示できていません。");
     if(!list.items.length)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
-    for(const e of list.items)button(root,e.name+" / "+e.statusLabel,"select-event",()=>selectEvent(e.eventId));
-    if(context.canManage&&!creationBlocked)button(root,"新規大会作成","new-draft",()=>{mode="create";render();});
+    for(const e of list.items){
+      if(e.eventId===pending?.id)continue;
+      button(root,e.name+" / "+e.statusLabel,"select-event",()=>selectEvent(e.eventId));
+    }
+    if(context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
     if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
     if(context.canManage&&creationBlocked)add(root,"p","作成情報の保存領域を確認できないため、新規作成を停止しています。");
   }

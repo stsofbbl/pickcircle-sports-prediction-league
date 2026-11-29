@@ -113,10 +113,12 @@ function fill(kind){
  check(!root.textContent.includes("player")&&!root.textContent.includes("25pt"),"logout retained private view");
  panel.dispose();
  let created=null,attempt=0,firstArgs=null;
+ const existing={...snapshot,eventId:"existing-event",name:"Existing Cup",status:"open",canManage:true,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
+ const catalogRow=e=>({id:e.eventId,name:e.name,sport_type:e.sportType,status:e.status,prediction_deadline:e.deadline});
  const wsCalls=[];
  const wsOptions={client:{rpc:async(name,args)=>{
   wsCalls.push({name,args});
-  if(name.endsWith("_list"))return {data:{actorId,leagueId,events:created?[{id:created.eventId,name:created.name,sport_type:created.sportType,status:created.status,prediction_deadline:created.deadline}]:[],truncated:false}};
+  if(name.endsWith("_list"))return {data:{actorId,leagueId,events:[...(created?[catalogRow(created)]:[]),catalogRow(existing)],truncated:false}};
   if(name.endsWith("_create_draft")){
    attempt++;
    if(attempt===1){firstArgs=JSON.stringify(args);return {error:{message:"timeout"}};}
@@ -125,7 +127,7 @@ function fill(kind){
     status:"draft",canManage:true,canSubmit:false,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
    return {data:{...created,revision:rev,recovered:true}};
   }
-  if(name.endsWith("_snapshot"))return created?{data:created}:{error:{code:"42501"}};
+  if(name.endsWith("_snapshot"))return args.p_event_id===existing.eventId?{data:existing}:created?{data:created}:{error:{code:"42501"}};
   throw Error("unexpected workspace RPC "+name);
  }}};
  let ws=RankingFixture.mountRankingWorkspace(root,wsOptions);
@@ -157,6 +159,15 @@ function fill(kind){
  await ws.setContext({actorId,leagueId,canManage:true});
  check(action("verify-creation")&&root.textContent.includes(savedId),"reload did not restore exact ID");
  check(!action("retry-creation"),"restored pending allowed retry before read");
+ const journalKey="yoso:ranking-v1:pending:"+actorId+":"+leagueId,unchangedJournal=sessionStorage.getItem(journalKey);
+ action("browse-existing").click();await until(()=>!!action("select-event"));
+ check(!action("new-draft")&&action("resume-creation"),"pending catalog allowed new creation");
+ check(root.textContent.includes("Existing Cup"),"existing tournament unavailable");
+ action("select-event").click();await until(()=>!!action("save"));
+ check(root.textContent.includes("Existing Cup")&&action("resume-creation"),"existing event inaccessible while pending");
+ check(sessionStorage.getItem(journalKey)===unchangedJournal&&attempt===1,"browsing changed pending journal or resent create");
+ action("resume-creation").click();
+ check(action("verify-creation")&&!action("retry-creation")&&root.textContent.includes(savedId),"return did not restore original creation");
  await ws.setContext({actorId:"00000000-0000-0000-0000-000000000099",leagueId,canManage:false});
  check(!root.textContent.includes(savedId),"other actor saw pending draft");
  await ws.setContext({actorId,leagueId,canManage:true});
