@@ -19,3 +19,10 @@ PR #60 の実HTTP検証で 40001 を明示した業務競合がタイムアウ�
 - 本番へrestoreしない。外部ネットワーク・cron・Webhook・通知・メールを遮断したローカルの使い捨て環境に復元し、PostgreSQLバージョン、extensions、roles/ACL/RLS、Auth/Storageの独自変更、migration履歴、Edge Functionsの構成とバックアップ対象外を確認する。Storageオブジェクト・暗号鍵・外部設定はDB dumpだけでは保護できない。復元後の件数・整合性・主要関数の指紋を確認し、隔離DBでapply→正常/競合/権限テスト→rollback→事前照合を実行する。バックアップ本体は公開リポジトリに保存しない。
 - 現在のChat接続で可能なのはcatalog照合まで。バックアップ取得・完全schema復元・本番認証E2Eは未実施。別途承認されたローカル実行環境が必要。新規有料branch/project、パスワードリセット、本番restore、DB適用を無断で行わない。
 - 参考（公式）: https://supabase.com/docs/guides/platform/backups 、https://supabase.com/docs/guides/platform/migrating-within-supabase/backup-restore 。CLIの版・実際の引数は実行環境の --help で確認する。
+
+## 復元前後のカタログ照合（読み取り専用）
+
+- `restore-catalog-fingerprint.sql` は18分類のオブジェクト件数とMD5のみを出力する。アプリ用schema（public/yoso_admin_finalize_private/ranking_v1_private）の関数、RLS policy、trigger、relation/列/制約/index、ACL、sequence定義、enum等と、Auth/Storage trigger・policy・relation、拡張、主要role/membership、publicationを比較する。関数本体・権限明細・ユーザーデータ・秘密情報は返さない。PostgreSQL 17の本番でREAD ONLY実行し18分類の出力を確認済み。
+- 信頼できるローカル端末のpsqlから、承認済みの書込停止期間のsourceと隔離restoreそれぞれに同一SQLを実行する。接続先は利用者がローカル環境で設定し、認証情報は出力しない。例: `psql -X -qAt -v ON_ERROR_STOP=1 -c 'BEGIN READ ONLY; SET LOCAL search_path=pg_catalog;' -f supabase/release-candidates/koshien-http-conflict/restore-catalog-fingerprint.sql -c 'ROLLBACK;' > private-catalog.txt`。両ファイルは暗号化/アクセス制限されたrepo外に置き、差分をローカル比較する。空出力、欠落分類、件数/指紋差異は要レビュー。管理schema/roleの環境差も記録し、安易に一致扱いしない。
+- PostgreSQL 16+のcatalogを使用する。元/復元先は原則同じバージョン・拡張・同じsearch_path、同等の権限で比較する。ACLの表現や列番号、内部のdeparse差異でも不一致となり得る。指紋は簡易比較であり、完全schema等価性、テーブルデータ・sequence現在値、全role・全型・cron/job設定・Auth/Storage全設定・Edge/Vault/鍵の検証ではない。既存data-fingerprint、実データ/復元/外部設定の検査を別途実施する。バックアップ作成・復元・本番SQL適用を行うものではない。
+- 使い捨て既存CI DBのprobeで同じSQLを2回実行し、一時的なanon EXECUTEとRLS変更による2分類の差異、savepoint rollback後の一致を確認する。実バックアップは未取得。
