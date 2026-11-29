@@ -340,7 +340,7 @@ let onlineKoshienCatalogSequence = 0;
 let onlineKoshienEventId = "";
 let onlineLeagueMembers = [];
 let onlineLeagueAdminMessage = "";
-let onlineLeagueAdminSaving = false;
+let onlineLeagueAdminSaving = null;
 let loadedKoshienOnlineEventId = "";
 let loadedKoshienResultRevision = "";
 let clubPathwayState = {
@@ -5274,9 +5274,9 @@ function renderLeagueAdminManager() {
                 type="button"
                 data-league-admin-toggle="${escapeAttr(member.userId)}"
                 data-make-admin="${isCoOwner ? "false" : "true"}"
-                ${onlineLeagueAdminSaving ? "disabled" : ""}
+                ${onlineLeagueAdminBusy() ? "disabled" : ""}
               >${isCoOwner ? "Co-Ownerを解除" : "Co-Ownerにする"}</button>` : ""}
-              ${canRemove ? `<button class="ghost-button danger-action" type="button" data-league-member-remove="${escapeAttr(member.userId)}" ${onlineLeagueAdminSaving ? "disabled" : ""}>削除</button>` : ""}
+              ${canRemove ? `<button class="ghost-button danger-action" type="button" data-league-member-remove="${escapeAttr(member.userId)}" ${onlineLeagueAdminBusy() ? "disabled" : ""}>削除</button>` : ""}
           </div>`;
       }).join("")}
     </div>
@@ -5290,8 +5290,48 @@ function renderLeagueAdminManager() {
   });
 }
 
+function onlineLeagueAdminBusy() {
+  return !!onlineLeagueAdminSaving && isOnlineKoshienScopeCurrent(onlineLeagueAdminSaving.scope);
+}
+
+function beginOnlineLeagueAdminOperation() {
+  const scope = captureOnlineKoshienScope();
+  if (onlineLeagueAdminBusy() || !scope.userId || !scope.leagueId
+    || (scope.configLeagueId && scope.configLeagueId !== scope.leagueId)) return null;
+  const request = { scope };
+  onlineLeagueAdminSaving = request;
+  return request;
+}
+
+function isOnlineLeagueAdminOperationCurrent(request) {
+  return onlineLeagueAdminSaving === request && isOnlineKoshienScopeCurrent(request.scope);
+}
+
+async function reloadOnlineLeagueAdminOperation(request) {
+  if (!isOnlineLeagueAdminOperationCurrent(request)) return;
+  const scope = request.scope;
+  lastKoshienOnlineLoadUserId = "";
+  const pending = loadKoshienOnlineState({ force: true, expectedLeagueId: scope.leagueId });
+  const next = captureOnlineKoshienScope();
+  if (Object.keys(scope).every(key => key === "version" || scope[key] === next[key])
+    && (next.version === scope.version || next.version === scope.version + 1)) {
+    request.scope = next;
+  }
+  await pending;
+}
+
+function finishOnlineLeagueAdminOperation(request) {
+  if (onlineLeagueAdminSaving !== request) return;
+  const current = isOnlineLeagueAdminOperationCurrent(request);
+  onlineLeagueAdminSaving = null;
+  if (current) {
+    renderAuthState();
+    renderLeagueAdminManager();
+  }
+}
+
 async function changeLeagueAdminRole(button) {
-  if (!isClubOwner() || onlineLeagueAdminSaving) return;
+  if (!isClubOwner() || onlineLeagueAdminBusy()) return;
   const userId = String(button.dataset.leagueAdminToggle || "");
   const makeAdmin = button.dataset.makeAdmin === "true";
   const member = onlineLeagueMembers.find((row) => row.userId === userId);
@@ -5299,47 +5339,55 @@ async function changeLeagueAdminRole(button) {
   const actionLabel = makeAdmin ? "Co-Ownerに変更" : "Co-Ownerを解除";
   if (!window.confirm(`${member.displayName}さんを${actionLabel}しますか？`)) return;
 
-  onlineLeagueAdminSaving = true;
+  const request = beginOnlineLeagueAdminOperation();
+  if (!request) return;
   onlineLeagueAdminMessage = `${actionLabel}しています…`;
   renderLeagueAdminManager();
   try {
-    await window.YosoDataService?.league?.manageAdmin?.({ leagueId: onlineLeagueId, userId, makeAdmin });
-    applyOnlineAuthUser(await window.YosoDataService.auth.currentUser());
+    const service = window.YosoDataService;
+    if (typeof service?.league?.manageAdmin !== "function") throw new Error("管理者権限を変更できませんでした。");
+    await service.league.manageAdmin({ leagueId: request.scope.leagueId, userId, makeAdmin });
+    if (!isOnlineLeagueAdminOperationCurrent(request)) return;
+    const user = await service.auth.currentUser();
+    if (!isOnlineLeagueAdminOperationCurrent(request)) return;
+    if (String(user?.id || "") !== request.scope.userId) throw new Error("ログイン状態を再確認してください。");
+    applyOnlineAuthUser(user);
+    if (!isOnlineLeagueAdminOperationCurrent(request)) return;
     onlineLeagueAdminMessage = `${member.displayName}さんの権限を更新しました。`;
-    lastKoshienOnlineLoadUserId = "";
-    await loadKoshienOnlineState({ force: true });
+    await reloadOnlineLeagueAdminOperation(request);
   } catch (error) {
+    if (!isOnlineLeagueAdminOperationCurrent(request)) return;
     onlineLeagueAdminMessage = /last league admin/i.test(error?.message || "")
       ? "最後の管理者は解除できません。先に別の管理者を追加してください。"
       : (error?.message || "管理者権限を変更できませんでした。");
   } finally {
-    onlineLeagueAdminSaving = false;
-    renderAuthState();
-    renderLeagueAdminManager();
+    finishOnlineLeagueAdminOperation(request);
   }
 }
 
 async function removeLeagueMember(button) {
-  if (!isClubAdmin() || onlineLeagueAdminSaving) return;
+  if (!isClubAdmin() || onlineLeagueAdminBusy()) return;
   const userId = String(button.dataset.leagueMemberRemove || "");
   const member = onlineLeagueMembers.find((row) => row.userId === userId);
   if (!member || !onlineLeagueId) return;
   if (!window.confirm(`${member.displayName}さんをクラブから削除しますか？`)) return;
 
-  onlineLeagueAdminSaving = true;
+  const request = beginOnlineLeagueAdminOperation();
+  if (!request) return;
   onlineLeagueAdminMessage = "メンバーを削除しています…";
   renderLeagueAdminManager();
   try {
-    await window.YosoDataService?.league?.removeMember?.({ leagueId: onlineLeagueId, userId });
+    const service = window.YosoDataService;
+    if (typeof service?.league?.removeMember !== "function") throw new Error("メンバーを削除できませんでした。");
+    await service.league.removeMember({ leagueId: request.scope.leagueId, userId });
+    if (!isOnlineLeagueAdminOperationCurrent(request)) return;
     onlineLeagueAdminMessage = `${member.displayName}さんを削除しました。`;
-    lastKoshienOnlineLoadUserId = "";
-    await loadKoshienOnlineState({ force: true });
+    await reloadOnlineLeagueAdminOperation(request);
   } catch (error) {
+    if (!isOnlineLeagueAdminOperationCurrent(request)) return;
     onlineLeagueAdminMessage = error?.message || "メンバーを削除できませんでした。";
   } finally {
-    onlineLeagueAdminSaving = false;
-    renderAuthState();
-    renderLeagueAdminManager();
+    finishOnlineLeagueAdminOperation(request);
   }
 }
 
@@ -5771,11 +5819,10 @@ function validateKoshienMatchResult(match) {
 async function saveKoshienMatchResult(matchId) {
   const importApi = window.YosoJhbfResults;
   const importScope = importApi?.captureImportScope?.();
-  const eventId = String(state.event?.id || "");
-  const userId = String(currentAuthUser()?.id || "");
-  const leagueId = String(onlineLeagueId || "");
-  const scopeIsCurrent = () => String(state.event?.id || "") === eventId
-    && String(currentAuthUser()?.id || "") === userId && String(onlineLeagueId || "") === leagueId
+  const targetEvent = state.event;
+  const scope = captureOnlineKoshienScope();
+  const scopeIsCurrent = () => state.event === targetEvent
+    && isOnlineKoshienScopeCurrent(scope)
     && (!importScope?.eventId || importApi.isImportScopeCurrent(importScope));
   const match = koshienMatchById(matchId);
   if (!match) return false;
