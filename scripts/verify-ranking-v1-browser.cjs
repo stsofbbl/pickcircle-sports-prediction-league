@@ -54,7 +54,8 @@ function fill(kind){
  }
 }
 (async()=>{
- snapshot={...snapshot,status:"draft",canManage:true,canSubmit:false};
+ const draftDeadline=new Date(Date.now()+86400000).toISOString();
+ snapshot={...snapshot,status:"draft",canManage:true,canSubmit:false,deadline:draftDeadline};
  controller.select(scope);await panel.refresh();
  check(action("review-draft"),"draft review missing");
  action("review-draft").click();await idle();
@@ -71,9 +72,9 @@ function fill(kind){
  action("save-draft").click();await idle();
  const edited=calls.find(c=>c.name.endsWith("_edit_draft"));
  check(edited.args.p_revision===rev&&edited.args.p_config.candidates[0].id==="a"&&edited.args.p_config.candidates[0].label==="Renamed","draft edit ID or revision lost");
- check(Date.parse(edited.args.p_deadline)===Date.parse("2027-01-01T00:00:00Z"),"untouched deadline shifted during edit");
+ check(Date.parse(edited.args.p_deadline)===Date.parse(draftDeadline),"untouched deadline shifted during edit");
  check(!action("open")&&action("review-draft"),"edit left old review usable");
- snapshot={...snapshot,name:"<script>bad</script>",config,status:"open",canManage:false,canSubmit:true};
+ snapshot={...snapshot,name:"<script>bad</script>",config,status:"open",canManage:false,canSubmit:true,deadline:"2027-01-01T00:00:00Z"};
  controller.select(scope);await panel.refresh();
  check(root.textContent.includes("他の会員の予想は締切まで非公開"),"privacy text absent");
  check(!action("finalize")&&!action("review-result")&&!action("open"),"member got management controls");
@@ -136,15 +137,21 @@ function fill(kind){
  change(root.querySelector('[data-draft-field="name"]'),"New Cup");
  const nativeDeadline=root.querySelector('[data-draft-field="deadline"]');
  check(nativeDeadline.type==="datetime-local","native date/time input absent");
- change(nativeDeadline,"2027-01-01T12:00");
- check(nativeDeadline.value==="2027-01-01T12:00","native deadline value lost");
  [...root.querySelectorAll('[data-draft-field="candidate-label"]')].forEach((e,i)=>change(e,"Team "+i));
+ const localMinute=instant=>new Date(instant+9*3600000).toISOString().slice(0,16);
+ change(nativeDeadline,localMinute(Date.now()-86400000));
+ check(action("create-draft").disabled&&root.textContent.includes("締切は未来"),"past deadline enabled");
+ nativeDeadline.closest("form").dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));
+ check(attempt===0&&!sessionStorage.getItem("yoso:ranking-v1:pending:"+actorId+":"+leagueId),"expired deadline persisted or sent");
+ const futureInstant=Math.floor(Date.now()/60000)*60000+86400000;
+ change(nativeDeadline,localMinute(futureInstant));
+ check(nativeDeadline.value===localMinute(futureInstant),"native deadline value lost");
  check(!action("create-draft").disabled,"complete creation disabled");
  action("create-draft").click();
  async function until(fn){for(let i=0;i<100;i++){await Promise.resolve();if(fn())return;}throw Error("workspace operation incomplete");}
  await until(()=>!!action("verify-creation"));
  check(!action("new-draft")&&!action("retry-creation"),"ambiguous create allowed immediate retry or new ID");
- check(JSON.parse(firstArgs).p_deadline==="2027-01-01T03:00:00.000Z","JST input sent wrong UTC instant");
+ check(Date.parse(JSON.parse(firstArgs).p_deadline)===futureInstant,"JST input sent wrong UTC instant");
  const savedId=JSON.parse(firstArgs).p_event_id;
  ws.dispose();ws=RankingFixture.mountRankingWorkspace(root,wsOptions);
  await ws.setContext({actorId,leagueId,canManage:true});
