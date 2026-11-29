@@ -393,6 +393,23 @@ function multiplierTenths(value){
  if(n<1||n>1000)throw Error("invalid multiplier range");
  return n;
 }
+// datetime-local is timezone-free. Interpret it explicitly as Japan time,
+// not the phone/browser timezone, and preserve sub-minute precision on edits.
+function toJstLocal(instant){
+ const date=new Date(instant);
+ if(!Number.isFinite(date.getTime()))throw Error("invalid deadline instant");
+ const local=new Date(date.getTime()+9*3600000).toISOString().slice(0,-1);
+ if(!/^\d{4}-/.test(local))throw Error("invalid local year");
+ return local;
+}
+function fromJstLocal(value){
+ const m=typeof value==="string"&&value.match(/^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?$/);
+ if(!m||m[1].startsWith("0000-"))throw Error("invalid Japan time");
+ const canonical=m[1]+":"+(m[2]||"00")+"."+(m[3]||"").padEnd(3,"0");
+ const instant=new Date(canonical+"+09:00").toISOString();
+ if(toJstLocal(instant)!==canonical)throw Error("invalid calendar date");
+ return instant;
+}
 function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true}){
  const doc=parent.ownerDocument;
  function add(parent,tag,value){const e=doc.createElement(tag);if(value!==undefined)e.textContent=value;parent.append(e);return e;}
@@ -402,8 +419,9 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
  }
  const name=input(form,"大会名","name",initial?.name||"");name.maxLength=120;
  const sport=input(form,"競技コード（例：baseball）","sport",initial?.sportType||"baseball");sport.maxLength=32;
- const deadline=input(form,"締切（例：2027-01-01T12:00:00+09:00）","deadline",initial?.deadline||"");
- deadline.autocomplete="off";deadline.spellcheck=false;deadline.autocapitalize="off";
+ const deadline=input(form,"締切（日本時間）","deadline",initial?.deadline?toJstLocal(initial.deadline):"","datetime-local");
+ deadline.step="any";
+ deadline.autocomplete="off";
  const table=add(form,"div"),rows=[];
  const status=add(form,"p");status.setAttribute("role","status");
  function control(target,label,action,fn){
@@ -422,7 +440,7 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
   item.remove=control(box,"候補を削除","remove-candidate",()=>{if(rows.length<=4)return;rows.splice(rows.indexOf(item),1);box.remove();update();});
   rows.push(item);
  }
- function value(){return normalizeDraft({name:name.value,sportType:sport.value,deadline:deadline.value,candidates:rows.map(x=>({id:x.id,label:x.label.value,multiplierTenths:multiplierTenths(x.multiplier.value)}))});}
+ function value(){return normalizeDraft({name:name.value,sportType:sport.value,deadline:fromJstLocal(deadline.value),candidates:rows.map(x=>({id:x.id,label:x.label.value,multiplierTenths:multiplierTenths(x.multiplier.value)}))});}
  function update(){
   append.disabled=rows.length>=128;rows.forEach(x=>{x.remove.disabled=rows.length<=4;});
   try{value();save.disabled=false;status.textContent="";}catch(_){save.disabled=true;status.textContent="大会名・締切・4件以上の重複しない候補と倍率を確認してください。";}
@@ -436,7 +454,7 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
  });
  update();return form;
 }
-module.exports={normalizeDraft,multiplierTenths,mountDraftForm};
+module.exports={normalizeDraft,multiplierTenths,toJstLocal,fromJstLocal,mountDraftForm};
 
 },"./panel.cjs":(module,exports,require)=>{
 // REVIEW PROTOTYPE ONLY. A small DOM panel, deliberately not wired to app.js.
@@ -544,7 +562,8 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     if(v.actions.open){
       if(state.review?.kind==="draft"){
         const review=add(root,"section");add(review,"h3","受付開始前の確認");
-        add(review,"p",state.review.name+" / "+state.review.sportType+" / "+state.review.deadline);
+        const reviewedTime=new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"medium",timeZone:"Asia/Tokyo"}).format(new Date(state.review.deadline));
+        add(review,"p",state.review.name+" / "+state.review.sportType+" / "+reviewedTime+"（日本時間）");
         const ol=add(review,"ol");state.review.config.candidates.forEach(c=>add(ol,"li",c.label+" ×"+c.multiplierTenths/10));
         if(editReview&&!busy){
           mountDraftForm(review,{initial:state.review,newId,active:()=>epoch===renderEpoch&&!disposed,
