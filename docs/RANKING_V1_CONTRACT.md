@@ -100,3 +100,6 @@ GitHub Actionsの使い捨てDBで、既存の固定バージョンSDK 2.119.0�
 
 ### 導入後検査の準備（未承認・未適用）
 `prototypes/ranking-v1/release-manifest.json` は隔離CIで使う5つのSQLの順序と6ファイルのblobを固定する。 `node scripts/verify-ranking-v1-release.cjs --sql` は外部接続せず、最終26関数の本体ハッシュ・権限・search_path、private schema/4テーブルのACL・RLS、6トリガー、restrictive policy、player一意制約を確認する読み取り専用SQLを出力する。8項目すべてtrueを必要とする。実装済みポリシーの全内容、FK全体、完全schemaの復元、データfingerprint、運用承認の代替ではない。適用順 #62→#58→#60、正式仕様とDB別承認まで実行禁止。試験は使い捨てDBで、意図的なanon権限付与とtrigger無効化を検知しrollbackする。SQLの本番適用、rollbackによるユーザーデータ削除は行わない。
+
+### 現行試作の運用制限を画面へ表示（未承認）
+提出者ゼロでは既存finalize SQLが拒否するため、公開snapshotが0件の場合は結果reviewを表示・送信しない。締切前の件数は引き続き非公開。既存snapshotの54000（公開予想200件超）だけを明示的に案内し、書込応答の不確実性分類は優先する。一覧100件の切詰め、大会訂正/削除不可も案内。DB、採点、公開条件、上限、削除/再開の正式仕様は変更せず、救済運用は別途承認が必要。

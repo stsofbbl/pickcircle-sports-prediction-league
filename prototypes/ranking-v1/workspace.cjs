@@ -108,10 +108,11 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     button(root,"大会一覧を再取得","reload-catalog",()=>{void catalog();});
     const list=controller.getState().catalog;
     if(!list){add(root,"p","大会一覧を取得してください。");return;}
-    if(list.truncated)add(root,"p","大会一覧の一部のみ表示しています。");
+    if(list.truncated)add(root,"p","大会一覧は最大100件です。すべての大会を表示できていません。");
     if(!list.items.length)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
     for(const e of list.items)button(root,e.name+" / "+e.statusLabel,"select-event",()=>selectEvent(e.eventId));
     if(context.canManage&&!creationBlocked)button(root,"新規大会作成","new-draft",()=>{mode="create";render();});
+    if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
     if(context.canManage&&creationBlocked)add(root,"p","作成情報の保存領域を確認できないため、新規作成を停止しています。");
   }
   return Object.freeze({
