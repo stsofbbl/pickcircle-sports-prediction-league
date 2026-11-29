@@ -251,7 +251,7 @@ function snapshotView(s){
     ownPrediction:own,ownPicks:own?displayOrder(own):[],publishedPredictions:published,
     predictionsPublic:s.predictionsPublic,result,ranking,
     actions:{save:s.canSubmit,edit:s.canManage&&s.status==="draft",open:s.canManage&&s.status==="draft",
-      close:s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:s.canManage&&s.status==="resultWait"}};
+      close:s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:s.canManage&&s.status==="resultWait"&&published.length>0}};
 }
 module.exports={catalogView,snapshotView};
 
@@ -283,6 +283,7 @@ function createRankingController({client}){
     if(error?.code==="PT409")return "conflict_reload_required";
     if(error?.code==="42501")return "denied_reload_required";
     if(mutation)return "unconfirmed_reload_required";
+    if(error?.code==="54000"&&error?.message==="ranking snapshot capacity exceeded")return "snapshot_capacity_exceeded";
     return "load_failed";
   }
   async function run(name,operation,{mutation=false,keepReview=false}={}){
@@ -465,6 +466,7 @@ const messages={
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
   confirmed_reload_failed:"保存応答は確認済みです。再取得に失敗しました。再送せず再取得してください。",
   unconfirmed_reload_required:"保存結果を確認できません。再送せず再取得してください。",
+  snapshot_capacity_exceeded:"公開予想が表示上限（200件）を超えています。この大会の表示・操作はできません。管理者にご相談ください。",
   load_failed:"データを取得できませんでした。再取得してください。"
 };
 function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUUID()}={}){
@@ -553,7 +555,8 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     }
     if(!v.predictionsPublic)add(root,"p","他の会員の予想は締切まで非公開です。");
     if(v.predictionsPublic){
-      add(root,"h3","公開予想");
+      add(root,"h3","公開予想（"+v.publishedPredictions.length+"件）");
+      if(!v.publishedPredictions.length)add(root,"p","提出された予想はありません。現在の仕様では提出者ゼロの大会を結果確定できません。");
       for(const entry of v.publishedPredictions){
         const row=add(root,"section");add(row,"h4",entry.name);
         const ol=add(row,"ol");entry.picks.forEach(p=>add(ol,"li",p.label));
@@ -762,10 +765,11 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     button(root,"大会一覧を再取得","reload-catalog",()=>{void catalog();});
     const list=controller.getState().catalog;
     if(!list){add(root,"p","大会一覧を取得してください。");return;}
-    if(list.truncated)add(root,"p","大会一覧の一部のみ表示しています。");
+    if(list.truncated)add(root,"p","大会一覧は最大100件です。すべての大会を表示できていません。");
     if(!list.items.length)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
     for(const e of list.items)button(root,e.name+" / "+e.statusLabel,"select-event",()=>selectEvent(e.eventId));
     if(context.canManage&&!creationBlocked)button(root,"新規大会作成","new-draft",()=>{mode="create";render();});
+    if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
     if(context.canManage&&creationBlocked)add(root,"p","作成情報の保存領域を確認できないため、新規作成を停止しています。");
   }
   return Object.freeze({

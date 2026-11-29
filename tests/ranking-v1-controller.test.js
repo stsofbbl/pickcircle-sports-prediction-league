@@ -76,7 +76,7 @@ test("scope change and return discards response, including old busy/failure stat
   h.controller.select(null);assert.equal(h.controller.getState().view,null);
 });
 test("result review binds exact result and revision; a stale conflict requires fresh review",async()=>{
-  const h=harness(closed);await h.controller.refresh();
+  const h=harness({...closed,publishedPredictions:final.publishedPredictions});await h.controller.refresh();
   await assert.rejects(h.controller.finalize(),/explicit review/);
   h.respond(async(name,args)=>name.endsWith("_review")?{data:{actorId,leagueId,eventId,revision:rev}}:{error:{code:"PT409",message:"stale"}});
   const editable={version:1,candidateIds:[...pick.candidateIds]};
@@ -97,4 +97,24 @@ test("draft opening requires explicit review; refresh invalidates review",async(
   await assert.rejects(h.controller.open(),/explicit review/);
   h.respond(async(name)=>name.endsWith("_draft_review")?{data:{...draft,revision:rev,recovered:false}}:name.endsWith("_open")?{data:{...draft,status:"open",revision:rev,recovered:false}}:{data:{...base,canManage:true}});
   await h.controller.reviewDraft();assert.equal((await h.controller.open()).status,"open");
+});
+
+test("zero submissions hide result review and prevent futile RPC",async()=>{
+ const h=harness(closed);const v=await h.controller.refresh();
+ assert.equal(v.actions.reviewResult,false);
+ await assert.rejects(h.controller.reviewResult(pick),/unavailable/);
+ await assert.rejects(h.controller.finalize(),/unavailable/);
+ assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_snapshot"]);
+});
+test("capacity failure is specific, clears stale view and preserves mutation uncertainty",async()=>{
+ const h=harness();await h.controller.refresh();
+ const cap={code:"54000",message:"ranking snapshot capacity exceeded"};
+ h.respond(async()=>({error:cap}));
+ await assert.rejects(h.controller.refresh(),e=>e===cap);
+ assert.equal(h.controller.getState().error,"snapshot_capacity_exceeded");
+ assert.equal(h.controller.getState().view,null);
+ h.respond(async()=>({data:base}));await h.controller.refresh();
+ h.respond(async(name,args)=>name.endsWith("_save")?{data:{actorId,leagueId,eventId,prediction:args.p_prediction}}:{error:cap});
+ await assert.rejects(h.controller.save(pick),e=>e===cap);
+ assert.equal(h.controller.getState().error,"confirmed_reload_failed");
 });

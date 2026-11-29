@@ -74,6 +74,6 @@ function snapshotView(s){
     ownPrediction:own,ownPicks:own?displayOrder(own):[],publishedPredictions:published,
     predictionsPublic:s.predictionsPublic,result,ranking,
     actions:{save:s.canSubmit,edit:s.canManage&&s.status==="draft",open:s.canManage&&s.status==="draft",
-      close:s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:s.canManage&&s.status==="resultWait"}};
+      close:s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:s.canManage&&s.status==="resultWait"&&published.length>0}};
 }
 module.exports={catalogView,snapshotView};

@@ -92,7 +92,10 @@ function fill(kind){
  check(controller.getState().view.ownPrediction.candidateIds.join(",")==="a,b,c,d","save not reloaded");
  check(root.textContent.includes("保存応答・再取得"),"confirmation not displayed");
  check(!root.querySelector("img")&&!root.querySelector("script"),"untrusted label was parsed as HTML");
- snapshot={...snapshot,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true,publishedPredictions:[{playerId,name:"player",prediction:pick}]};
+ snapshot={...snapshot,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true,publishedPredictions:[]};
+ controller.select(scope);await panel.refresh();
+ check(!action("review-result")&&!action("finalize")&&root.textContent.includes("提出者ゼロ"),"zero submissions allowed futile finalize");
+ snapshot={...snapshot,publishedPredictions:[{playerId,name:"player",prediction:pick}]};
  controller.select(scope);await panel.refresh();
  check(!action("save")&&action("review-result"),"closed manager controls invalid");
  fill("result");action("review-result").click();await idle();

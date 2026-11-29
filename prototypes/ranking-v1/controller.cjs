@@ -25,6 +25,7 @@ function createRankingController({client}){
     if(error?.code==="PT409")return "conflict_reload_required";
     if(error?.code==="42501")return "denied_reload_required";
     if(mutation)return "unconfirmed_reload_required";
+    if(error?.code==="54000"&&error?.message==="ranking snapshot capacity exceeded")return "snapshot_capacity_exceeded";
     return "load_failed";
   }
   async function run(name,operation,{mutation=false,keepReview=false}={}){

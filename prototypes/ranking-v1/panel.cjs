@@ -6,6 +6,7 @@ const messages={
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
   confirmed_reload_failed:"保存応答は確認済みです。再取得に失敗しました。再送せず再取得してください。",
   unconfirmed_reload_required:"保存結果を確認できません。再送せず再取得してください。",
+  snapshot_capacity_exceeded:"公開予想が表示上限（200件）を超えています。この大会の表示・操作はできません。管理者にご相談ください。",
   load_failed:"データを取得できませんでした。再取得してください。"
 };
 function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUUID()}={}){
@@ -94,7 +95,8 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     }
     if(!v.predictionsPublic)add(root,"p","他の会員の予想は締切まで非公開です。");
     if(v.predictionsPublic){
-      add(root,"h3","公開予想");
+      add(root,"h3","公開予想（"+v.publishedPredictions.length+"件）");
+      if(!v.publishedPredictions.length)add(root,"p","提出された予想はありません。現在の仕様では提出者ゼロの大会を結果確定できません。");
       for(const entry of v.publishedPredictions){
         const row=add(root,"section");add(row,"h4",entry.name);
         const ol=add(row,"ol");entry.picks.forEach(p=>add(ol,"li",p.label));
