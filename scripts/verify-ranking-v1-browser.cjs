@@ -71,6 +71,7 @@ function fill(kind){
  action("save-draft").click();await idle();
  const edited=calls.find(c=>c.name.endsWith("_edit_draft"));
  check(edited.args.p_revision===rev&&edited.args.p_config.candidates[0].id==="a"&&edited.args.p_config.candidates[0].label==="Renamed","draft edit ID or revision lost");
+ check(Date.parse(edited.args.p_deadline)===Date.parse("2027-01-01T00:00:00Z"),"untouched deadline shifted during edit");
  check(!action("open")&&action("review-draft"),"edit left old review usable");
  snapshot={...snapshot,name:"<script>bad</script>",config,status:"open",canManage:false,canSubmit:true};
  controller.select(scope);await panel.refresh();
@@ -130,13 +131,17 @@ function fill(kind){
  action("new-draft").click();
  function change(field,value){field.value=value;field.dispatchEvent(new Event("input",{bubbles:true}));}
  change(root.querySelector('[data-draft-field="name"]'),"New Cup");
- change(root.querySelector('[data-draft-field="deadline"]'),"2027-01-01T12:00:00+09:00");
+ const nativeDeadline=root.querySelector('[data-draft-field="deadline"]');
+ check(nativeDeadline.type==="datetime-local","native date/time input absent");
+ change(nativeDeadline,"2027-01-01T12:00");
+ check(nativeDeadline.value==="2027-01-01T12:00","native deadline value lost");
  [...root.querySelectorAll('[data-draft-field="candidate-label"]')].forEach((e,i)=>change(e,"Team "+i));
  check(!action("create-draft").disabled,"complete creation disabled");
  action("create-draft").click();
  async function until(fn){for(let i=0;i<100;i++){await Promise.resolve();if(fn())return;}throw Error("workspace operation incomplete");}
  await until(()=>!!action("verify-creation"));
  check(!action("new-draft")&&!action("retry-creation"),"ambiguous create allowed immediate retry or new ID");
+ check(JSON.parse(firstArgs).p_deadline==="2027-01-01T03:00:00.000Z","JST input sent wrong UTC instant");
  const savedId=JSON.parse(firstArgs).p_event_id;
  ws.dispose();ws=RankingFixture.mountRankingWorkspace(root,wsOptions);
  await ws.setContext({actorId,leagueId,canManage:true});

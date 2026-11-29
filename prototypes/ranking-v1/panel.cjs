@@ -103,7 +103,8 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     if(v.actions.open){
       if(state.review?.kind==="draft"){
         const review=add(root,"section");add(review,"h3","受付開始前の確認");
-        add(review,"p",state.review.name+" / "+state.review.sportType+" / "+state.review.deadline);
+        const reviewedTime=new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"medium",timeZone:"Asia/Tokyo"}).format(new Date(state.review.deadline));
+        add(review,"p",state.review.name+" / "+state.review.sportType+" / "+reviewedTime+"（日本時間）");
         const ol=add(review,"ol");state.review.config.candidates.forEach(c=>add(ol,"li",c.label+" ×"+c.multiplierTenths/10));
         if(editReview&&!busy){
           mountDraftForm(review,{initial:state.review,newId,active:()=>epoch===renderEpoch&&!disposed,

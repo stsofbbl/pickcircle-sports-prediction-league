@@ -89,6 +89,26 @@ jobs:
           # to exercise actual independent PostgreSQL sessions.
           trap 'sudo -u postgres dropdb --if-exists yoso_ranking_v1_test; sudo -u postgres psql -X -q -d postgres -c "DROP ROLE IF EXISTS authenticated; DROP ROLE IF EXISTS anon;"' EXIT
           { cat tests/sql/ranking-v1-save-visibility-fixture.sql prototypes/ranking-v1/save-visibility.sql prototypes/ranking-v1/finalize.sql prototypes/ranking-v1/membership-integrity.sql tests/sql/fixtures/ranking-v1-production-membership.sql prototypes/ranking-v1/api.sql prototypes/ranking-v1/management.sql; echo COMMIT\;; } | sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d yoso_ranking_v1_test
+          node scripts/verify-ranking-v1-release.cjs
+          {
+            echo 'BEGIN; CREATE TEMP VIEW ranking_release_gate AS'
+            node scripts/verify-ranking-v1-release.cjs --sql
+            cat <<'SQL'
+          DO $gate$ BEGIN
+            IF NOT (SELECT count(*)=8 AND bool_and(ok) FROM ranking_release_gate)
+            THEN RAISE EXCEPTION 'ranking post-install gate mismatch: %', (SELECT jsonb_agg(to_jsonb(g)) FROM ranking_release_gate g); END IF;
+          END $gate$;
+          GRANT EXECUTE ON FUNCTION public.ranking_v1_api_list(uuid,uuid) TO anon;
+          ALTER TABLE public.predictions DISABLE TRIGGER ranking_v1_prediction_guard;
+          DO $gate$ BEGIN
+            IF NOT (SELECT count(*)=8 AND count(*) FILTER (WHERE NOT ok)=2
+              AND count(*) FILTER (WHERE NOT ok AND category IN ('function_execute_permissions','trigger_identity_and_enablement'))=2 FROM ranking_release_gate)
+            THEN RAISE EXCEPTION 'ranking gate drift detection mismatch'; END IF;
+          END $gate$;
+          ROLLBACK;
+          SELECT 'PASS: pinned ranking post-install gate and ACL/trigger drift detection';
+          SQL
+          } | sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d yoso_ranking_v1_test
           node scripts/verify-ranking-v1-score-parity.cjs yoso_ranking_v1_test
           python3 scripts/verify-ranking-v1-concurrency.py yoso_ranking_v1_test
           bash scripts/verify-ranking-v1-http.sh yoso_ranking_v1_test

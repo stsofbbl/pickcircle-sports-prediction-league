@@ -78,7 +78,9 @@ window.fixture={
  async create(name,deadline){
   await action("new-draft",()=>!!button("create-draft"));
   change(root.querySelector('[data-draft-field="name"]'),name);
-  change(root.querySelector('[data-draft-field="deadline"]'),deadline);
+  const deadlineInput=root.querySelector('[data-draft-field="deadline"]');
+  check(deadlineInput.type==="datetime-local","native deadline field missing");
+  change(deadlineInput,new Date(Date.parse(deadline)+9*3600000).toISOString().slice(0,-1));
   [...root.querySelectorAll('[data-draft-field="candidate-label"]')].forEach((e,i)=>change(e,"Browser team "+(i+1)));
   await action("create-draft",()=>!!button("review-draft"));return true;
  },

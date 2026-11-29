@@ -91,3 +91,9 @@ GitHub Actionsの使い捨てDBで、既存の固定バージョンSDK 2.119.0�
 
 ### 受付後メタデータ固定候補（隔離試作のみ・正式仕様未承認）
 既存の draft 限定編集とレビューrevisionを維持するため、management guardに受付開始後の大会行のメタデータ変更拒否を追加する候補。statusとサーバー更新時刻を除く行全体を比較し、既存のclose/finalize RPCとそのpermit検証は変更しない。旧競技・甲子園・得点計算には影響させない。直接UPDATEの拒否をopen/resultWait/finalizedのSQLと実SDK HTTPで検証。並行ロック試験はメタデータ変更ではなくSELECT FOR UPDATEで同じ親行ロックを取得する。正式仕様の決定や本番DB適用ではない。
+
+### スマートフォンの締切入力（隔離UI）
+大会作成・編集はブラウザ標準のdatetime-localを使用し、日本時間と明記。端末のタイムゾーンに依存せずUTCの同一instantへ変換し、既存設定の秒・ミリ秒も無編集時に保持する。APIの明示タイムゾーン契約・DBの締切判定は変更しない。日付繰上がり、閏日、不正日付、既存設定の保持を単体/Chrome試験へ追加。既存ローカルUI・甲子園は変更しない。正式仕様未承認、release flag=false。
+
+### 導入後検査の準備（未承認・未適用）
+`prototypes/ranking-v1/release-manifest.json` は隔離CIで使う5つのSQLの順序と6ファイルのblobを固定する。 `node scripts/verify-ranking-v1-release.cjs --sql` は外部接続せず、最終26関数の本体ハッシュ・権限・search_path、private schema/4テーブルのACL・RLS、6トリガー、restrictive policy、player一意制約を確認する読み取り専用SQLを出力する。8項目すべてtrueを必要とする。実装済みポリシーの全内容、FK全体、完全schemaの復元、データfingerprint、運用承認の代替ではない。適用順 #62→#58→#60、正式仕様とDB別承認まで実行禁止。試験は使い捨てDBで、意図的なanon権限付与とtrigger無効化を検知しrollbackする。SQLの本番適用、rollbackによるユーザーデータ削除は行わない。
