@@ -801,7 +801,7 @@
     return data;
   }
 
-  async function updateKoshienOdds({ eventId, rows } = {}) {
+  async function updateKoshienOdds({ eventId, rows, assertScope } = {}) {
     const normalizedEventId = String(eventId || "").trim();
     const normalizedRows = (Array.isArray(rows) ? rows : []).map((row) => ({
       representative_key: String(row?.representativeKey || "").trim(),
@@ -811,6 +811,7 @@
     if (!normalizedRows.length || normalizedRows.length > 49) throw new Error("更新する高校のオッズを確認してください。");
     const supabase = await supabaseClient();
     if (!supabase) throw new Error("Supabase is not configured");
+    if (assertScope) assertScope();
     const { data, error } = await supabase.rpc("update_koshien_odds", {
       p_event_id: normalizedEventId,
       p_rows: normalizedRows,
