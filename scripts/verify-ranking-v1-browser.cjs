@@ -78,7 +78,8 @@ function fill(kind){
  check(!action("finalize")&&!action("review-result")&&!action("open"),"member got management controls");
  check(action("save").disabled,"incomplete prediction enabled");
  check(root.querySelector('[data-pick-feedback="own"]').textContent.includes("あと4枠"),"missing progress feedback");
- check(root.querySelector("time").textContent.includes("2027/01/01")&&root.querySelector("time").textContent.includes("09:00")&&root.querySelector("time").dateTime===snapshot.deadline,"deadline display changed timestamp");
+ const deadlineTime=root.querySelector("time");
+ check(deadlineTime.textContent.includes("2027/01/01")&&deadlineTime.textContent.includes("9:00（日本時間）")&&Date.parse(deadlineTime.dateTime)===Date.parse(snapshot.deadline),"deadline display changed timestamp");
  const field=root.querySelector('[data-pick="own-0"]');
  check(field.getBoundingClientRect().height>=44&&field.getBoundingClientRect().width<=root.clientWidth,"mobile select sizing");
  fill("own");check(!action("save").disabled,"valid prediction disabled");
