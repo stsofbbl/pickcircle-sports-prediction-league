@@ -77,9 +77,15 @@ function fill(kind){
  check(root.textContent.includes("他の会員の予想は締切まで非公開"),"privacy text absent");
  check(!action("finalize")&&!action("review-result")&&!action("open"),"member got management controls");
  check(action("save").disabled,"incomplete prediction enabled");
+ check(root.querySelector('[data-pick-feedback="own"]').textContent.includes("あと4枠"),"missing progress feedback");
+ const deadlineTime=root.querySelector("time");
+ check(deadlineTime.textContent.includes("2027/01/01")&&deadlineTime.textContent.includes("9:00（日本時間）")&&Date.parse(deadlineTime.dateTime)===Date.parse(snapshot.deadline),"deadline display changed timestamp");
+ const field=root.querySelector('[data-pick="own-0"]');
+ check(field.getBoundingClientRect().height>=44&&field.getBoundingClientRect().width<=root.clientWidth,"mobile select sizing");
  fill("own");check(!action("save").disabled,"valid prediction disabled");
  const duplicate=root.querySelector('[data-pick="own-3"]');duplicate.value="a";duplicate.dispatchEvent(new Event("change"));
  check(action("save").disabled,"duplicate prediction enabled");
+ check(root.querySelector('[data-pick-feedback="own"]').textContent.includes("同じ候補")&&duplicate.getAttribute("aria-invalid")==="true","duplicate feedback missing");
  fill("own");action("save").click();await idle();
  check(calls.filter(c=>c.name.endsWith("_save")).length===1,"save not dispatched exactly once");
  check(controller.getState().view.ownPrediction.candidateIds.join(",")==="a,b,c,d","save not reloaded");
@@ -94,6 +100,9 @@ function fill(kind){
  action("finalize").click();await idle();
  check(calls.filter(c=>c.name.endsWith("_finalize")).length===1,"finalize count");
  check(root.textContent.includes("1位 player 25pt"),"server ranking not displayed");
+ check(root.querySelector(".ranking-v1-score-list").tagName==="UL","ordinal list conflicts with tied rank");
+ const detail=root.querySelector(".ranking-v1-score-list details");detail.open=true;
+ check(detail.textContent.includes("10pt × 1 = 10pt")&&detail.querySelectorAll("li").length===4,"server score details missing");
  check(!action("finalize")&&!action("save"),"finalized edit allowed");
  controller.select(null);panel.render();
  check(!root.textContent.includes("player")&&!root.textContent.includes("25pt"),"logout retained private view");
@@ -183,7 +192,7 @@ function fill(kind){
  document.documentElement.dataset.result="pass";document.getElementById("result").textContent="PASS: member save, duplicate rejection, manager explicit review/finalize, safe rendering, logout";
 })().catch(error=>{document.documentElement.dataset.result="fail";document.getElementById("result").textContent=String(error.stack||error);});
 `;
-const page='<!doctype html><html lang="ja"><meta charset="utf-8"><title>Ranking panel fixture</title><link rel="stylesheet" href="/style.css"><div id="root"></div>'+actualSection+'<pre id="result">pending</pre><script src="/bundle.js"></script><script src="/actual.js"></script><script src="/checks.js"></script></html>';
+const page='<!doctype html><html lang="ja"><meta charset="utf-8"><title>Ranking panel fixture</title><link rel="stylesheet" href="/style.css"><div id="root" class="ranking-v1-fixture"></div>'+actualSection+'<pre id="result">pending</pre><script src="/bundle.js"></script><script src="/actual.js"></script><script src="/checks.js"></script></html>';
 const routes={"/":page,"/bundle.js":source,"/actual.js":actualBundle,"/style.css":fs.readFileSync(path.join(__dirname,"../styles.css"),"utf8"),"/checks.js":checks};
 const server=http.createServer((req,res)=>{
  const pathname=new URL(req.url,"http://127.0.0.1").pathname;
@@ -195,7 +204,7 @@ const server=http.createServer((req,res)=>{
  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),"yoso-ranking-browser-"));
  try{
-  const {stdout}=await run(chrome,["--headless","--no-sandbox","--disable-gpu","--disable-background-networking","--no-proxy-server","--user-data-dir="+profile,"--dump-dom","--virtual-time-budget=10000","http://127.0.0.1:"+server.address().port+"/"],{timeout:30000,maxBuffer:1024*1024});
+  const {stdout}=await run(chrome,["--headless","--no-sandbox","--disable-gpu","--disable-background-networking","--no-proxy-server","--user-data-dir="+profile,"--window-size=390,844","--dump-dom","--virtual-time-budget=10000","http://127.0.0.1:"+server.address().port+"/"],{timeout:30000,maxBuffer:1024*1024});
   assert.ok(stdout.includes('data-result="pass"'),stdout.slice(-6000));
   console.log("PASS: actual Chrome ranking panel / mocked RPC / no external network");
  }finally{fs.rmSync(profile,{recursive:true,force:true});server.close();}
