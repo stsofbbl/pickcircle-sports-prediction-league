@@ -86,7 +86,7 @@ window.fixture={
   await action("create-draft",()=>!!button(pendingExpected?"verify-creation":"review-draft"));return true;
  },
  async browseAndRecover(name){
-  const key="yoso:ranking-v1:pending:"+onlineAuthUser.id+":"+onlineLeagueId;
+  const key="yoso:ranking-v1:pending:"+onlineAuthUser.id+":"+rankingV1HostContext().leagueId;
   const record=sessionStorage.getItem(key);check(record,"missing pending journal");
   await action("browse-existing",()=>!!button("resume-creation")&&!!button("select-event"));
   check(!button("new-draft"),"pending allowed new create");
