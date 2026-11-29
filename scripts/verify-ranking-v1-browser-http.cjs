@@ -75,14 +75,30 @@ window.fixture={
  },
  async enter(expect){document.getElementById("rankingV1Open").click();
   await until(()=>root.textContent.includes(expect),"open workspace");return true;},
- async create(name,deadline){
+ async create(name,deadline,pendingExpected=false){
+  if(button("back-catalog"))await action("back-catalog",()=>!!button("new-draft"));
   await action("new-draft",()=>!!button("create-draft"));
   change(root.querySelector('[data-draft-field="name"]'),name);
   const deadlineInput=root.querySelector('[data-draft-field="deadline"]');
   check(deadlineInput.type==="datetime-local","native deadline field missing");
   change(deadlineInput,new Date(Date.parse(deadline)+9*3600000).toISOString().slice(0,-1));
   [...root.querySelectorAll('[data-draft-field="candidate-label"]')].forEach((e,i)=>change(e,"Browser team "+(i+1)));
-  await action("create-draft",()=>!!button("review-draft"));return true;
+  await action("create-draft",()=>!!button(pendingExpected?"verify-creation":"review-draft"));return true;
+ },
+ async browseAndRecover(name){
+  const key="yoso:ranking-v1:pending:"+onlineAuthUser.id+":"+onlineLeagueId;
+  const record=sessionStorage.getItem(key);check(record,"missing pending journal");
+  await action("browse-existing",()=>!!button("resume-creation")&&!!button("select-event"));
+  check(!button("new-draft"),"pending allowed new create");
+  const existing=[...root.querySelectorAll('[data-action="select-event"]')].find(b=>b.textContent.includes(name));
+  check(existing,"existing event not listed");existing.click();
+  await until(()=>root.textContent.includes("ランキング")&&!!button("resume-creation"),"browse prior finalized event");
+  check(sessionStorage.getItem(key)===record,"pending journal changed");
+  await action("resume-creation",()=>!!button("verify-creation"));
+  check(!button("retry-creation"),"retry without new verification");
+  await action("verify-creation",()=>!!button("review-draft"));
+  check(sessionStorage.getItem(key)===null,"verified creation journal remains");
+  return JSON.parse(record).id;
  },
  async open(){await action("review-draft",()=>!!button("open"));await action("open",()=>!!button("save"));return true;},
  async choose(name){const b=[...root.querySelectorAll('[data-action="select-event"]')].find(e=>e.textContent.includes(name));check(b,"event absent");b.click();await until(()=>!!button("save")||!!button("refresh"),"select event");return true;},
@@ -98,7 +114,7 @@ window.fixture={
 `;
 const page='<!doctype html><html lang="ja"><meta charset="utf-8"><link rel="stylesheet" href="/style.css">'+section+'<script src="/setup.js"></script><script src="/sdk.js"></script><script src="/client.js"></script><script src="/service.js"></script><script src="/ranking.js"></script><script src="/harness.js"></script></html>';
 const routes={"/":page,"/style.css":read("styles.css"),"/setup.js":setup,"/sdk.js":fs.readFileSync(process.argv[2],"utf8"),"/client.js":read("js/supabase-client.js"),"/service.js":read("js/data-service.js"),"/ranking.js":enabled,"/harness.js":harness};
-let calls=0;
+let calls=0,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
 const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,"http://127.0.0.1");
@@ -113,7 +129,18 @@ const server=http.createServer(async(req,res)=>{
   const chunks=[];for await(const chunk of req)chunks.push(chunk);
   const headers={};
   for(const key of ["authorization","apikey","content-type","accept","prefer","range","x-client-info","x-supabase-api-version","accept-profile","content-profile"])if(req.headers[key])headers[key]=req.headers[key];
+  const isCreate=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_create_draft");
+  if(isCreate)createCalls++;
   const upstream=await fetch((auth?authBase:base)+url.pathname.slice(8)+url.search,{method:req.method,headers,...(["GET","HEAD"].includes(req.method)?{}:{body:Buffer.concat(chunks)}),signal:AbortSignal.timeout(10000)});
+  if(isCreate&&hideCreateResponse&&upstream.ok){
+   // A real committed RPC succeeded; only its local proxy response is replaced.
+   hideCreateResponse=false;
+   const result=await upstream.json();
+   hiddenCreateId=JSON.parse(Buffer.concat(chunks).toString("utf8")).p_event_id;
+   assert.equal(result.eventId,hiddenCreateId);
+   res.writeHead(502,{"Content-Type":"application/json"});
+   res.end(JSON.stringify({message:"fixture lost creation response"}));return;
+  }
   res.statusCode=upstream.status;
   for(const key of ["content-type","content-range","range-unit"])if(upstream.headers.has(key))res.setHeader(key,upstream.headers.get(key));
   res.end(Buffer.from(await upstream.arrayBuffer()));
@@ -206,6 +233,17 @@ async function browser(){
   const config={version:1,candidates:ids.map((id,i)=>({id,label:"Browser team "+(i+1),multiplierTenths:10}))};
   const score=p=>scoreRanking({config,prediction:{version:1,candidateIds:p},result:{version:1,candidateIds:ids}}).scoreTenths/10;
   for(const t of [result,memberResult]){assert.ok(t.includes("1位 Browser owner "+score(ids)+"pt"));assert.ok(t.includes("2位 Browser member "+score(other)+"pt"));}
+  // Exercise the actual SDK/HTTP recovery path after a committed create.
+  const beforeCreate=createCalls;
+  hideCreateResponse=true;
+  const recoveryName="Recovery "+randomUUID().slice(0,8);
+  await a.call("create",recoveryName,new Date(Date.now()+86400000).toISOString(),true);
+  assert.equal(hideCreateResponse,false);assert.match(hiddenCreateId,/^[0-9a-f-]{36}$/);
+  assert.equal(sql("SELECT count(*) FROM public.events WHERE id='"+hiddenCreateId+"' AND status='draft'"),"1");
+  assert.equal(await a.call("browseAndRecover",name),hiddenCreateId);
+  assert.equal(createCalls,beforeCreate+1,"unexpected retry of committed create");
+  assert.equal(sql("SELECT count(*) FROM public.events WHERE id='"+hiddenCreateId+"' AND status='draft'"),"1");
+  console.log("PASS: committed creation with lost proxy response, browse another event, recover exact ID without resending");
   sql("UPDATE public.league_members SET membership_status='removed' WHERE league_id='"+club+"' AND user_id='"+member.uid+"'");
   await m.call("membershipDenied");
   await a.call("leave");await a.call("logout");await m.call("logout");await x.call("logout");
