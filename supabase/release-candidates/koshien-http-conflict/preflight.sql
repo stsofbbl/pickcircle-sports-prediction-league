@@ -7,7 +7,7 @@ WITH expected(signature,before_hash,after_hash) AS (VALUES
   ('public.save_koshien_phase3_prediction(text,integer,integer,integer,integer,bigint,uuid)','a898a5883e2e486ab026635cfdbfaeeb','a4ceac4472ef4a53566a2d39db7c39f9'),
   ('public.save_koshien_revenge_pick(text,uuid,bigint,uuid)','ad82996fbb68741deb9cacea1b1aecf6','188d1dcad731be2c3854a6fafa021e88'),
   ('public.save_koshien_zombie_prediction(text,uuid,bigint,uuid)','6af9f2dee7a5c9a8ea4281a0e09979c3','1bbd9b8cb1a9212fc380f88d50cdf933')
- 
+
 ), inspected AS (
  SELECT e.signature,e.before_hash,e.after_hash,md5(p.prosrc) AS observed_hash,
  coalesce(p.prosecdef AND pg_get_userbyid(p.proowner)='postgres'
