@@ -605,3 +605,44 @@ test("role change rejects unexpected auth identity without applying it",async()=
   assert.equal(calls.some(row=>row[0]==="apply"||row[0]==="reload"),false);
   assert.equal(c.onlineLeagueAdminSaving,null);
 });
+
+test("same-school odds writes are serialized and obsolete queued edits are skipped",async()=>{
+  const {c,calls,pending}=teamSettingsHarness();
+  const first=c.saveKoshienOdds("T0");
+  c.state.event.config.teamMeta.T0.odds=4;
+  const middle=c.saveKoshienOdds("T0");
+  c.state.event.config.teamMeta.T0.odds=5;
+  const last=c.saveKoshienOdds("T0");
+  assert.equal(calls.length,1);
+  assert.equal(calls[0][1].rows[0].odds,3);
+  pending[0].resolve({ok:true});
+  await first;await middle;
+  // Cross-realm promise scheduling is not a fixed number of microtasks.
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(calls.length,2);
+  assert.equal(calls[1][1].rows[0].odds,5);
+  pending[1].resolve({ok:true});await last;
+  assert.equal(c.koshienStartRoundsMessageKind,"success");
+});
+
+test("queued odds never send after workspace replacement or ambiguous preceding failure",async()=>{
+  for(const switched of [false,true]){
+    const {c,calls,pending}=teamSettingsHarness();
+    const first=c.saveKoshienOdds("T0");
+    c.state.event.config.teamMeta.T0.odds=7;
+    const next=c.saveKoshienOdds("T0");
+    if(switched){c.invalidateOnlineKoshienScope();c.actorId="other";pending[0].resolve({ok:true});}
+    else pending[0].reject(Error("connection lost"));
+    await Promise.all([first,next]);
+    assert.equal(calls.length,1);
+    if(!switched)assert.match(c.koshienStartRoundsMessage,/再読込/);
+  }
+});
+
+test("different schools can save independently",async()=>{
+  const {c,calls,pending}=teamSettingsHarness();
+  const a=c.saveKoshienOdds("T0"),b=c.saveKoshienOdds("T1");
+  assert.equal(calls.length,2);
+  pending[1].resolve({ok:true});pending[0].resolve({ok:true});
+  await Promise.all([a,b]);
+});

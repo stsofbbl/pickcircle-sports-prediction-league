@@ -3988,6 +3988,9 @@ async function saveKoshienStartRounds() {
   }
 }
 
+// Serialize same-event, same-school writes from this browser, including across workspace switches.
+const koshienOddsWriteQueue = new Map();
+
 async function saveKoshienOdds(team) {
   const meta = state.event.config.teamMeta?.[team] || {};
   const representativeKey = koshienRepresentativeKey(team);
@@ -4008,25 +4011,48 @@ async function saveKoshienOdds(team) {
   const targetEvent = state.event;
   if (!scope.userId || !scope.leagueId || !scope.eventId || targetEvent.id !== scope.eventId) return;
   const odds = Number(meta.odds) > 0 ? Number(meta.odds) : 1;
-  const current = () => state.event === targetEvent && isOnlineKoshienScopeCurrent(scope)
+  const key = JSON.stringify([scope.eventId, representativeKey]);
+  const previous = koshienOddsWriteQueue.get(key);
+  let settle;
+  const request = { done: new Promise(resolve => { settle = resolve; }) };
+  koshienOddsWriteQueue.set(key, request);
+  const sameScope = () => state.event === targetEvent && isOnlineKoshienScopeCurrent(scope);
+  const current = () => sameScope() && koshienOddsWriteQueue.get(key) === request
     && (Number(targetEvent.config.teamMeta?.[team]?.odds) > 0 ? Number(targetEvent.config.teamMeta[team].odds) : 1) === odds;
+  let confirmed = true;
   try {
-    await window.YosoDataService?.koshien?.updateOdds?.({
+    if (previous && !(await previous.done)) {
+      confirmed = false;
+      throw new Error("先のオッズ保存を確認できません。再読込してから保存してください。");
+    }
+    // Skip obsolete queued edits without sending them. Already sent edits
+    // must finish before the newest edit is transmitted.
+    if (!current()) return;
+    const service = window.YosoDataService?.koshien;
+    if (typeof service?.updateOdds !== "function") throw new Error("オッズ保存機能を利用できません。");
+    confirmed = false;
+    await service.updateOdds({
       eventId: scope.eventId,
-      rows: [{
-        representativeKey,
-        odds,
-      }],
+      rows: [{ representativeKey, odds }],
+      assertScope: () => {
+        if (!sameScope()) throw new Error("大会またはログイン状態が変わりました。");
+      },
     });
+    confirmed = true;
     if (!current()) return;
     koshienStartRoundsMessage = `${team}のオッズを保存しました。`;
     koshienStartRoundsMessageKind = "success";
   } catch (error) {
+    confirmed = false;
     if (!current()) return;
     koshienStartRoundsMessage = error?.message || `${team}のオッズを保存できませんでした。`;
     koshienStartRoundsMessageKind = "error";
+  } finally {
+    const shouldRender = current();
+    if (koshienOddsWriteQueue.get(key) === request) koshienOddsWriteQueue.delete(key);
+    settle(confirmed);
+    if (shouldRender) renderActiveEventManager();
   }
-  renderActiveEventManager();
 }
 
 async function saveKoshienGameMultipliers() {
