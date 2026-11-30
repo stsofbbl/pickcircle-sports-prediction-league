@@ -84,7 +84,8 @@ ${rows}
 ), policy_check AS (
  SELECT count(*) FILTER(WHERE NOT polpermissive AND polcmd='r'
   AND polroles=ARRAY[(SELECT oid FROM pg_roles WHERE rolname='authenticated')]
-  AND polqual IS NOT NULL AND polwithcheck IS NULL) AS safe
+  AND polqual IS NOT NULL AND polwithcheck IS NULL
+  AND EXISTS(SELECT 1 FROM pg_class c WHERE c.oid=polrelid AND c.relrowsecurity)) AS safe
  FROM pg_policy WHERE polrelid=to_regclass('public.predictions') AND polname='ranking_v1_prediction_visibility'
 ), constraint_check AS (
  SELECT count(*) FILTER(WHERE contype='u' AND convalidated AND NOT condeferrable

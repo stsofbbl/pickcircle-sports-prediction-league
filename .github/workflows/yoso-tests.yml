@@ -47,6 +47,19 @@ jobs:
             IF NOT (SELECT count(*)=8 AND bool_and(ok) FROM ranking_release_gate)
             THEN RAISE EXCEPTION 'ranking post-install gate mismatch: %', (SELECT jsonb_agg(to_jsonb(g)) FROM ranking_release_gate g); END IF;
           END $gate$;
+          SAVEPOINT ranking_rls_drift;
+          ALTER TABLE public.predictions DISABLE ROW LEVEL SECURITY;
+          DO $gate$ BEGIN
+            IF NOT (SELECT count(*)=8 AND count(*) FILTER (WHERE NOT ok)=1
+              AND count(*) FILTER (WHERE NOT ok AND category='restrictive_prediction_policy')=1 FROM ranking_release_gate)
+            THEN RAISE EXCEPTION 'ranking gate did not detect disabled prediction RLS'; END IF;
+          END $gate$;
+          ROLLBACK TO SAVEPOINT ranking_rls_drift;
+          RELEASE SAVEPOINT ranking_rls_drift;
+          DO $gate$ BEGIN
+            IF NOT (SELECT count(*)=8 AND bool_and(ok) FROM ranking_release_gate)
+            THEN RAISE EXCEPTION 'ranking gate did not recover after RLS rollback'; END IF;
+          END $gate$;
           GRANT EXECUTE ON FUNCTION public.ranking_v1_api_list(uuid,uuid) TO anon;
           ALTER TABLE public.predictions DISABLE TRIGGER ranking_v1_prediction_guard;
           DO $gate$ BEGIN
@@ -55,7 +68,7 @@ jobs:
             THEN RAISE EXCEPTION 'ranking gate drift detection mismatch'; END IF;
           END $gate$;
           ROLLBACK;
-          SELECT 'PASS: pinned ranking post-install gate and ACL/trigger drift detection';
+          SELECT 'PASS: pinned ranking post-install gate and RLS/ACL/trigger drift detection';
           SQL
           } | sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d yoso_ranking_v1_test
           node scripts/verify-ranking-v1-score-parity.cjs yoso_ranking_v1_test
