@@ -791,12 +791,14 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(!list){add(root,"p","大会一覧を取得してください。");return;}
     if(list.truncated)add(root,"p","大会一覧は最大100件です。すべての大会を表示できていません。");
     if(!list.items.length)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
-    for(const e of list.items){
-      if(e.eventId===pending?.id)continue;
-      button(root,e.name+" / "+e.statusLabel,"select-event",()=>selectEvent(e.eventId));
-    }
     if(context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
     if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
+    const deadlineFormat=new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Tokyo"});
+    for(const e of list.items){
+      if(e.eventId===pending?.id)continue;
+      const deadline=deadlineFormat.format(new Date(e.deadline));
+      button(root,e.name+" / "+e.statusLabel+" / "+e.sportType+" / 締切："+deadline+"（日本時間）","select-event",()=>selectEvent(e.eventId));
+    }
     if(context.canManage&&creationBlocked)add(root,"p","作成情報の保存領域を確認できないため、新規作成を停止しています。");
   }
   return Object.freeze({
