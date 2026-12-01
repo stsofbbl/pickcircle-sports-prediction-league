@@ -77,6 +77,7 @@ function fill(kind){
  snapshot={...snapshot,name:"<script>bad</script>",config,status:"open",canManage:false,canSubmit:true,deadline:"2027-01-01T00:00:00Z"};
  controller.select(scope);await panel.refresh();
  check(root.textContent.includes("他の会員の予想は締切まで非公開"),"privacy text absent");
+ check(!root.querySelector("[data-published-predictions]"),"public list shown before deadline");
  check(!action("finalize")&&!action("review-result")&&!action("open"),"member got management controls");
  check(action("save").disabled,"incomplete prediction enabled");
  check(root.querySelector('[data-pick-feedback="own"]').textContent.includes("あと4枠"),"missing progress feedback");
@@ -96,6 +97,13 @@ function fill(kind){
  snapshot={...snapshot,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true,publishedPredictions:[]};
  controller.select(scope);await panel.refresh();
  check(!action("review-result")&&!action("finalize")&&root.textContent.includes("提出者ゼロ"),"zero submissions allowed futile finalize");
+ snapshot={...snapshot,publishedPredictions:Array.from({length:200},(_,i)=>({playerId:"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"),name:"participant "+(i+1),prediction:pick}))};
+ controller.select(scope);await panel.refresh();
+ const publicList=root.querySelector("details[data-published-predictions]");
+ check(publicList&&!publicList.open&&publicList.querySelector("summary").textContent.includes("200件"),"long public list not collapsed by default");
+ check(action("review-result").compareDocumentPosition(publicList)&Node.DOCUMENT_POSITION_FOLLOWING,"public list precedes result controls");
+ publicList.querySelector("summary").click();
+ check(publicList.open&&publicList.querySelectorAll("section").length===200&&publicList.textContent.includes("participant 200"),"public list cannot be expanded completely");
  snapshot={...snapshot,publishedPredictions:[{playerId,name:"player",prediction:pick}]};
  controller.select(scope);await panel.refresh();
  check(!action("save")&&action("review-result"),"closed manager controls invalid");
@@ -106,6 +114,8 @@ function fill(kind){
  check(calls.filter(c=>c.name.endsWith("_finalize")).length===1,"finalize count");
  check(root.textContent.includes("1位 player 25pt"),"server ranking not displayed");
  check(root.querySelector(".ranking-v1-score-list").tagName==="UL","ordinal list conflicts with tied rank");
+ const finalPublicList=root.querySelector("details[data-published-predictions]");
+ check(finalPublicList&&!finalPublicList.open&&(root.querySelector(".ranking-v1-score-list").compareDocumentPosition(finalPublicList)&Node.DOCUMENT_POSITION_FOLLOWING),"final ranking hidden behind public list");
  const detail=root.querySelector(".ranking-v1-score-list details");detail.open=true;
  check(detail.textContent.includes("10pt × 1 = 10pt")&&detail.querySelectorAll("li").length===4,"server score details missing");
  check(!action("finalize")&&!action("save"),"finalized edit allowed");
