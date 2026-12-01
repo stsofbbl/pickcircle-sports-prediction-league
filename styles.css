@@ -4355,3 +4355,49 @@ body[data-theme="day"] .bottom-nav {
     font-size: 9px;
   }
 }
+
+/* Isolated ranking-v1 UI; the existing release flag remains disabled. */
+#rankingV1Root,
+.ranking-v1-fixture {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+#rankingV1Root form,
+.ranking-v1-fixture form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+#rankingV1Root form label,
+.ranking-v1-fixture form label {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+}
+#rankingV1Root :is(input, select, button, summary),
+.ranking-v1-fixture :is(input, select, button, summary) {
+  box-sizing: border-box;
+  max-width: 100%;
+  min-height: 44px;
+  font-size: 16px;
+}
+#rankingV1Root :is(input, select),
+.ranking-v1-fixture :is(input, select) {
+  width: 100%;
+  min-width: 0;
+}
+#rankingV1Root button,
+.ranking-v1-fixture button {
+  white-space: normal;
+  margin-block: 4px;
+}
+#rankingV1Root .ranking-v1-score-list,
+.ranking-v1-fixture .ranking-v1-score-list {
+  list-style: none;
+  padding-inline-start: 0;
+}
+#rankingV1Root summary,
+.ranking-v1-fixture summary {
+  cursor: pointer;
+  padding-block: 8px;
+}
