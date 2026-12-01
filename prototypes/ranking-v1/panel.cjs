@@ -94,14 +94,6 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
       const ol=add(root,"ol");v.ownPicks.forEach(p=>add(ol,"li",p.label));
     }
     if(!v.predictionsPublic)add(root,"p","他の会員の予想は締切まで非公開です。");
-    if(v.predictionsPublic){
-      add(root,"h3","公開予想（"+v.publishedPredictions.length+"件）");
-      if(!v.publishedPredictions.length)add(root,"p","提出された予想はありません。現在の仕様では提出者ゼロの大会を結果確定できません。");
-      for(const entry of v.publishedPredictions){
-        const row=add(root,"section");add(row,"h4",entry.name);
-        const ol=add(row,"ol");entry.picks.forEach(p=>add(ol,"li",p.label));
-      }
-    }
     if(v.actions.open){
       if(state.review?.kind==="draft"){
         const review=add(root,"section");add(review,"h3","受付開始前の確認");
@@ -143,6 +135,21 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
         const breakdown=add(detail,"ul");
         r.detail.forEach(d=>add(breakdown,"li",d.label+"：予想"+d.predictedRank+"位 / 結果"+(d.actualRank===null?"圏外":d.actualRank+"位")+" / "+d.basePoints+"pt × "+d.multiplier+" = "+d.score+"pt"));
       });
+    }
+    // Keep primary actions and the final ranking above potentially long public lists.
+    if(v.predictionsPublic){
+      const label="公開予想（"+v.publishedPredictions.length+"件）";
+      if(!v.publishedPredictions.length){
+        add(root,"h3",label);
+        add(root,"p","提出された予想はありません。現在の仕様では提出者ゼロの大会を結果確定できません。");
+      }else{
+        const disclosure=add(root,"details");disclosure.dataset.publishedPredictions="";
+        add(disclosure,"summary",label);
+        for(const entry of v.publishedPredictions){
+          const row=add(disclosure,"section");add(row,"h4",entry.name);
+          const ol=add(row,"ol");entry.picks.forEach(p=>add(ol,"li",p.label));
+        }
+      }
     }
   }
   render();
