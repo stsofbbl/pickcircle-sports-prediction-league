@@ -122,13 +122,13 @@ function fill(kind){
  controller.select(null);panel.render();
  check(!root.textContent.includes("player")&&!root.textContent.includes("25pt"),"logout retained private view");
  panel.dispose();
- let created=null,attempt=0,firstArgs=null;
+ let created=null,attempt=0,firstArgs=null,catalogExtras=[];
  const existing={...snapshot,eventId:"existing-event",name:"Existing Cup",status:"open",canManage:true,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
  const catalogRow=e=>({id:e.eventId,name:e.name,sport_type:e.sportType,status:e.status,prediction_deadline:e.deadline});
  const wsCalls=[];
  const wsOptions={client:{rpc:async(name,args)=>{
   wsCalls.push({name,args});
-  if(name.endsWith("_list"))return {data:{actorId,leagueId,events:[...(created?[catalogRow(created)]:[]),catalogRow(existing)],truncated:false}};
+  if(name.endsWith("_list"))return {data:{actorId,leagueId,events:[...(created?[catalogRow(created)]:[]),catalogRow(existing),...catalogExtras],truncated:false}};
   if(name.endsWith("_create_draft")){
    attempt++;
    if(attempt===1){firstArgs=JSON.stringify(args);return {error:{message:"timeout"}};}
@@ -143,7 +143,12 @@ function fill(kind){
  let ws=RankingFixture.mountRankingWorkspace(root,wsOptions);
  await ws.setContext({actorId,leagueId,canManage:false});
  check(!action("new-draft"),"member creation UI exposed");
+ catalogExtras=Array.from({length:99},(_,i)=>catalogRow({...existing,eventId:"extra-"+i,name:i===0?existing.name:"Cup "+i,sportType:"soccer",deadline:"2027-01-02T01:00:00Z"}));
  await ws.setContext({actorId,leagueId,canManage:true});
+ const catalogButtons=[...root.querySelectorAll('[data-action="select-event"]')];
+ check(catalogButtons.length===100&&(action("new-draft").compareDocumentPosition(catalogButtons[0])&Node.DOCUMENT_POSITION_FOLLOWING),"creation hidden behind long catalog");
+ check(catalogButtons[0].textContent.includes("baseball")&&catalogButtons[0].textContent.includes("2027/01/01")&&catalogButtons[1].textContent.includes("soccer")&&catalogButtons[1].textContent.includes("2027/01/02")&&catalogButtons[1].textContent.includes("日本時間"),"same-name events not distinguishable by sport and deadline");
+ catalogExtras=[];await ws.setContext({actorId,leagueId,canManage:true});
  action("new-draft").click();
  function change(field,value){field.value=value;field.dispatchEvent(new Event("input",{bubbles:true}));}
  change(root.querySelector('[data-draft-field="name"]'),"New Cup");
