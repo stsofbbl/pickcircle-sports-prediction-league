@@ -25,6 +25,85 @@ jobs:
       - uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
+      - name: Verify Koshien conflict candidate and rollback in isolated PostgreSQL
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo systemctl start postgresql.service
+          sudo -u postgres createdb yoso_koshien_conflict_test
+          trap 'sudo -u postgres dropdb --if-exists yoso_koshien_conflict_test' EXIT
+          # Verify the same read-only release gate in before/after/rollback states.
+          {
+            cat tests/sql/koshien-conflict-fixture.sql
+            echo 'SET LOCAL search_path=pg_catalog; CREATE TEMP VIEW restore_catalog_gate AS'
+            cat supabase/release-candidates/koshien-http-conflict/restore-catalog-fingerprint.sql
+            cat <<'SQL'
+          CREATE TEMP TABLE restore_catalog_baseline AS SELECT * FROM pg_temp.restore_catalog_gate;
+          DO $gate$ BEGIN
+            IF (SELECT count(*) FROM pg_temp.restore_catalog_baseline)<>18 OR EXISTS(
+              SELECT * FROM pg_temp.restore_catalog_baseline EXCEPT SELECT * FROM pg_temp.restore_catalog_gate)
+            THEN RAISE EXCEPTION 'restore catalog fingerprint baseline mismatch'; END IF;
+          END $gate$;
+          SAVEPOINT test_restore_catalog_drift;
+          GRANT EXECUTE ON FUNCTION public.finalize_koshien_admin_results(text,text) TO anon;
+          ALTER TABLE public.events ENABLE ROW LEVEL SECURITY;
+          DO $gate$ BEGIN
+            IF (SELECT array_agg(a.category ORDER BY a.category)
+                FROM pg_temp.restore_catalog_baseline a JOIN pg_temp.restore_catalog_gate b USING(category)
+                WHERE a.fingerprint<>b.fingerprint OR a.object_count<>b.object_count)
+               IS DISTINCT FROM ARRAY['app_functions','app_relations']::text[]
+            THEN RAISE EXCEPTION 'restore catalog permission/RLS drift not detected'; END IF;
+          END $gate$;
+          ROLLBACK TO SAVEPOINT test_restore_catalog_drift;
+          RELEASE SAVEPOINT test_restore_catalog_drift;
+          DO $gate$ BEGIN
+            IF EXISTS(SELECT * FROM pg_temp.restore_catalog_baseline EXCEPT SELECT * FROM pg_temp.restore_catalog_gate)
+               OR EXISTS(SELECT * FROM pg_temp.restore_catalog_gate EXCEPT SELECT * FROM pg_temp.restore_catalog_baseline)
+            THEN RAISE EXCEPTION 'restore catalog fingerprint failed to return to baseline'; END IF;
+          END $gate$;
+          SELECT 'PASS: restore catalog fingerprint repeatability, ACL/RLS drift and rollback';
+          RESET search_path;
+          SQL
+            echo 'CREATE TEMP VIEW conflict_release_gate AS'
+            cat supabase/release-candidates/koshien-http-conflict/preflight.sql
+            cat <<'SQL'
+          DO $gate$ BEGIN
+            IF NOT (SELECT count(*)=5 AND bool_and(pre_apply_ok AND NOT post_apply_ok) FROM conflict_release_gate)
+            THEN RAISE EXCEPTION 'before gate mismatch'; END IF;
+          END $gate$;
+          SAVEPOINT test_acl_drift;
+          GRANT EXECUTE ON FUNCTION public.finalize_koshien_admin_results(text,text) TO anon;
+          DO $gate$ BEGIN
+            IF NOT (SELECT count(*)=5 AND count(*) FILTER (WHERE pre_apply_ok)=4
+              AND count(*) FILTER (WHERE NOT metadata_ok)=1 AND NOT bool_or(post_apply_ok) FROM conflict_release_gate)
+            THEN RAISE EXCEPTION 'ACL drift not detected'; END IF;
+          END $gate$;
+          ROLLBACK TO SAVEPOINT test_acl_drift;
+          RELEASE SAVEPOINT test_acl_drift;
+          SQL
+            cat supabase/release-candidates/koshien-http-conflict/apply.sql tests/sql/koshien-conflict-patched-checks.sql
+            cat <<'SQL'
+          DO $gate$ BEGIN
+            IF NOT (SELECT count(*)=5 AND bool_and(post_apply_ok AND NOT pre_apply_ok) FROM conflict_release_gate)
+            THEN RAISE EXCEPTION 'after gate mismatch'; END IF;
+          END $gate$;
+          SQL
+            cat supabase/release-candidates/koshien-http-conflict/rollback.sql
+            cat <<'SQL'
+          DO $gate$ BEGIN
+            IF NOT (SELECT count(*)=5 AND bool_and(pre_apply_ok AND NOT post_apply_ok) FROM conflict_release_gate)
+            THEN RAISE EXCEPTION 'rollback gate mismatch'; END IF;
+          END $gate$;
+          SELECT 'PASS: release gate before/after/rollback and ACL drift';
+          SQL
+            cat tests/sql/koshien-conflict-rollback-checks.sql
+          } | sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d yoso_koshien_conflict_test
+          test "$(sudo -u postgres psql -X -At -d yoso_koshien_conflict_test -c "SELECT to_regclass('public.events') IS NULL AND NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname IN ('authenticated','anon','service_role'))")" = t
+          # Second installation is committed only in the disposable CI DB.
+          trap 'sudo -u postgres dropdb --if-exists yoso_koshien_conflict_test; sudo -u postgres psql -X -q -d postgres -c "DROP ROLE IF EXISTS yoso_conflict_http_authenticator; DROP ROLE IF EXISTS authenticated; DROP ROLE IF EXISTS anon; DROP ROLE IF EXISTS service_role;"' EXIT
+          { cat tests/sql/koshien-conflict-fixture.sql supabase/release-candidates/koshien-http-conflict/apply.sql; echo COMMIT\;; } | sudo -u postgres psql -X -v ON_ERROR_STOP=1 -d yoso_koshien_conflict_test
+          bash scripts/verify-koshien-conflict-restore.sh yoso_koshien_conflict_test
+          bash scripts/verify-koshien-conflict-http.sh yoso_koshien_conflict_test
       - name: Verify phase3 visibility in isolated PostgreSQL
         shell: bash
         run: |
