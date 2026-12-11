@@ -91,6 +91,13 @@ ${rows}
  SELECT count(*) FILTER(WHERE contype='u' AND convalidated AND NOT condeferrable
   AND pg_get_constraintdef(oid)='UNIQUE (id, league_id, profile_id)') AS safe
  FROM pg_constraint WHERE conrelid=to_regclass('public.players') AND conname='ranking_v1_player_identity_unique'
+), slot_check AS (
+ SELECT count(*) FILTER (WHERE convalidated AND NOT condeferrable AND (
+  (conname='ranking_v1_event_slot' AND contype='u' AND pg_get_constraintdef(oid)='UNIQUE (event_id, submission_slot)')
+  OR (conname='ranking_v1_slot_range' AND contype='c'
+   AND pg_get_constraintdef(oid)='CHECK (((submission_slot >= 1) AND (submission_slot <= 200)))')
+ )) AS safe
+ FROM pg_constraint WHERE conrelid=to_regclass('ranking_v1_private.prediction_players')
 ), fn_inventory AS (
  SELECT count(*) AS n FROM pg_proc p JOIN pg_namespace s ON s.oid=p.pronamespace
  WHERE s.nspname='ranking_v1_private' OR (s.nspname='public' AND left(p.proname,11)='ranking_v1_')
@@ -102,6 +109,9 @@ ${rows}
  UNION ALL SELECT 'private_tables_permissions_and_rls',n=4 AND safe=4,safe::text FROM private_tables
  UNION ALL SELECT 'trigger_identity_and_enablement',safe=6 AND (SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND left(tgname,11)='ranking_v1_')=6,safe::text FROM trigger_check
  UNION ALL SELECT 'restrictive_prediction_policy',safe=1,safe::text FROM policy_check
- UNION ALL SELECT 'historical_player_identity_constraint',safe=1,safe::text FROM constraint_check
+ UNION ALL SELECT 'player_identity_and_submission_slots',c.safe=1 AND s.safe=2 AND EXISTS(
+  SELECT 1 FROM pg_attribute WHERE attrelid=to_regclass('ranking_v1_private.prediction_players')
+   AND attname='submission_slot' AND attnotnull AND NOT attisdropped
+ ),(c.safe+s.safe)::text FROM constraint_check c CROSS JOIN slot_check s
 )
 SELECT category,coalesce(ok,false) AS ok,observed FROM checks ORDER BY category;`);

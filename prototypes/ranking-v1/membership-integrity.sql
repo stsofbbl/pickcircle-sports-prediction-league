@@ -4,6 +4,8 @@
 ALTER TABLE public.players ADD CONSTRAINT ranking_v1_player_identity_unique UNIQUE(id,league_id,profile_id);
 CREATE TABLE ranking_v1_private.prediction_players(
  event_id text NOT NULL,user_id uuid NOT NULL,league_id uuid NOT NULL,player_id uuid NOT NULL,
+ submission_slot smallint NOT NULL CONSTRAINT ranking_v1_slot_range CHECK (submission_slot BETWEEN 1 AND 200),
+ CONSTRAINT ranking_v1_event_slot UNIQUE(event_id,submission_slot),
  PRIMARY KEY(event_id,user_id),
  FOREIGN KEY(event_id,user_id) REFERENCES public.predictions(event_id,user_id) ON DELETE CASCADE ON UPDATE RESTRICT,
  FOREIGN KEY(player_id,league_id,user_id) REFERENCES public.players(id,league_id,profile_id) ON DELETE RESTRICT ON UPDATE RESTRICT
@@ -100,19 +102,30 @@ END $f$;
 
 CREATE FUNCTION ranking_v1_private.bind_prediction_player() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
-DECLARE e public.events%ROWTYPE; v_player uuid;
+DECLARE e public.events%ROWTYPE; v_player uuid; slot integer; binding_matches boolean;
 BEGIN
  SELECT * INTO e FROM public.events WHERE id=NEW.event_id;
  IF e.preset_type IS DISTINCT FROM 'ranking_v1' THEN RETURN NEW; END IF;
  SELECT id INTO v_player FROM public.players WHERE league_id=e.league_id AND profile_id=NEW.user_id FOR KEY SHARE NOWAIT;
  IF NOT FOUND THEN RAISE EXCEPTION 'ranking historical player required' USING ERRCODE='22023'; END IF;
- INSERT INTO ranking_v1_private.prediction_players VALUES(e.id,NEW.user_id,e.league_id,v_player)
- ON CONFLICT(event_id,user_id) DO NOTHING;
- IF NOT EXISTS(SELECT 1 FROM ranking_v1_private.prediction_players b
-  WHERE b.event_id=e.id AND b.user_id=NEW.user_id AND b.league_id=e.league_id AND b.player_id=v_player) THEN
-  RAISE EXCEPTION 'ranking historical player mismatch' USING ERRCODE='22023';
+ SELECT b.league_id=e.league_id AND b.player_id=v_player INTO binding_matches
+ FROM ranking_v1_private.prediction_players b WHERE b.event_id=e.id AND b.user_id=NEW.user_id;
+ IF FOUND THEN
+  IF NOT binding_matches THEN RAISE EXCEPTION 'ranking historical player mismatch' USING ERRCODE='22023'; END IF;
+  RETURN NEW;
  END IF;
- RETURN NEW;
+ -- A unique constraint arbitrates simultaneous claims. After a conflict,
+ -- read the free slots again: someone may have withdrawn while we waited.
+ LOOP
+  SELECT i INTO slot FROM generate_series(1,200) i WHERE NOT EXISTS (
+   SELECT 1 FROM ranking_v1_private.prediction_players b WHERE b.event_id=e.id AND b.submission_slot=i
+  ) ORDER BY i LIMIT 1;
+  IF NOT FOUND THEN RAISE EXCEPTION 'ranking prediction capacity reached' USING ERRCODE='PT409'; END IF;
+  INSERT INTO ranking_v1_private.prediction_players(event_id,user_id,league_id,player_id,submission_slot)
+   VALUES(e.id,NEW.user_id,e.league_id,v_player,slot)
+   ON CONFLICT ON CONSTRAINT ranking_v1_event_slot DO NOTHING;
+  IF FOUND THEN RETURN NEW; END IF;
+ END LOOP;
 END $f$;
 CREATE TRIGGER ranking_v1_bind_prediction AFTER INSERT OR UPDATE ON public.predictions
  FOR EACH ROW EXECUTE FUNCTION ranking_v1_private.bind_prediction_player();

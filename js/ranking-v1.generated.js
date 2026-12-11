@@ -280,6 +280,7 @@ function createRankingController({client}){
   function current(s){need(scope===s,"ranking selection changed");}
   function errorKind(error,mutation,acknowledged){
     if(acknowledged)return "confirmed_reload_failed";
+    if(error?.code==="PT409"&&error.message==="ranking prediction capacity reached")return "prediction_capacity_reached";
     if(error?.code==="PT409")return "conflict_reload_required";
     if(error?.code==="42501")return "denied_reload_required";
     if(mutation)return "unconfirmed_reload_required";
@@ -473,6 +474,7 @@ const messages={
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
   confirmed_reload_failed:"保存応答は確認済みです。再取得に失敗しました。再送せず再取得してください。",
   unconfirmed_reload_required:"保存結果を確認できません。再送せず再取得してください。",
+  prediction_capacity_reached:"この大会は定員の200人に達したため、新しい予想を受け付けられません。",
   snapshot_capacity_exceeded:"公開予想が表示上限（200件）を超えています。この大会の表示・操作はできません。管理者にご相談ください。",
   load_failed:"データを取得できませんでした。再取得してください。"
 };
@@ -553,6 +555,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     const deadline=add(root,"p");
     const time=add(deadline,"time",new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Tokyo"}).format(new Date(v.deadline))+"（日本時間）");
     deadline.prepend("締切：");time.dateTime=v.deadline;
+    if(v.actions.save||v.actions.open)add(root,"p","予想の受付は先着200人です。提出済みの予想は締切まで変更できます。");
     if(v.actions.save){
       add(root,"h3","あなたの予想");
       orderForm(root,v,"own",v.ownPrediction,p=>controller.save(p),busy);

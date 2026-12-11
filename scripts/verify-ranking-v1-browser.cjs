@@ -57,7 +57,7 @@ function fill(kind){
  const draftDeadline=new Date(Date.now()+86400000).toISOString();
  snapshot={...snapshot,status:"draft",canManage:true,canSubmit:false,deadline:draftDeadline};
  controller.select(scope);await panel.refresh();
- check(action("review-draft"),"draft review missing");
+ check(action("review-draft")&&root.textContent.includes("先着200人"),"draft review or capacity notice missing");
  action("review-draft").click();await idle();
  check(action("edit-draft")&&action("open"),"review controls missing");
  const oldOpen=action("open");
@@ -76,7 +76,7 @@ function fill(kind){
  check(!action("open")&&action("review-draft"),"edit left old review usable");
  snapshot={...snapshot,name:"<script>bad</script>",config,status:"open",canManage:false,canSubmit:true,deadline:"2027-01-01T00:00:00Z"};
  controller.select(scope);await panel.refresh();
- check(root.textContent.includes("他の会員の予想は締切まで非公開"),"privacy text absent");
+ check(root.textContent.includes("先着200人")&&root.textContent.includes("他の会員の予想は締切まで非公開"),"entry limit or privacy text absent");
  check(!root.querySelector("[data-published-predictions]"),"public list shown before deadline");
  check(!action("finalize")&&!action("review-result")&&!action("open"),"member got management controls");
  check(action("save").disabled,"incomplete prediction enabled");
