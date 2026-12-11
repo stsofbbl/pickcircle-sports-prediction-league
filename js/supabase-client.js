@@ -181,6 +181,7 @@
     let timeoutId = 0;
     let stateObserver = null;
     const splashStartedAt = performance.now();
+    const minimumSplashMs = 250;
 
     const finishRelease = (message = "") => {
       if (released) return;
@@ -210,7 +211,7 @@
       releaseRequested = true;
       if (message && !releaseMessage) releaseMessage = message;
       if (!force && !imageSettled) return;
-      const remaining = force ? 0 : Math.max(0, 850 - (performance.now() - splashStartedAt));
+      const remaining = force ? 0 : Math.max(0, minimumSplashMs - (performance.now() - splashStartedAt));
       if (!remaining) {
         finishRelease(releaseMessage);
         return;
