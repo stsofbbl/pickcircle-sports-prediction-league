@@ -367,6 +367,10 @@ let clubPathwayState = {
   myRequests: [],
   pendingRequests: [],
 };
+const CLUB_MEMBERSHIP_RESUME_MIN_INTERVAL_MS = 60 * 1000;
+let clubMembershipResumeRefresh = null;
+let lastClubMembershipResumeRefreshAt = 0;
+let lastClubMembershipResumeRefreshUserId = "";
 let pendingKoshienLoadPromise = null;
 let pendingKoshienLoadScope = null;
 let onlineKoshienScopeVersion = 0;
@@ -3223,6 +3227,75 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
   if (renderAfter) renderClubPathways();
   await refreshOnlineKoshienCatalog();
   return true;
+}
+
+function hasPendingClubMembershipRequest() {
+  return clubPathwayState.myRequests.some((request) => request.request_status === "pending");
+}
+
+async function refreshPendingClubMembershipOnResume() {
+  const user = currentAuthUser();
+  const userId = String(user?.id || "");
+  const now = Date.now();
+  if (document.visibilityState !== "visible" || !isSupabaseAuthEnabled() || !userId
+      || !hasPendingClubMembershipRequest() || clubMembershipResumeRefresh
+      || (lastClubMembershipResumeRefreshUserId === userId
+        && now - lastClubMembershipResumeRefreshAt < CLUB_MEMBERSHIP_RESUME_MIN_INTERVAL_MS)) return false;
+
+  const league = window.YosoDataService?.league;
+  if (typeof league?.listMyClubs !== "function" || typeof league?.listMyJoinRequests !== "function") return false;
+
+  const pathway = clubPathwayState;
+  const hadActiveClub = Boolean(activeClubRecord());
+  const refreshCurrent = () => clubPathwayState === pathway
+    && String(currentAuthUser()?.id || "") === userId;
+  lastClubMembershipResumeRefreshAt = now;
+  lastClubMembershipResumeRefreshUserId = userId;
+
+  const request = (async () => {
+    try {
+      const [clubs, requests] = await Promise.all([
+        league.listMyClubs(),
+        league.listMyJoinRequests(),
+      ]);
+      if (!refreshCurrent()) return false;
+      if (!Array.isArray(clubs) || clubs.some((club) => !club?.league_id) || !Array.isArray(requests)) return false;
+
+      pathway.myClubs = clubs;
+      pathway.myRequests = requests;
+      const requestedClub = activeClubRecord() || clubs[0];
+      if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
+      if (!refreshCurrent()) return false;
+
+      const activeClub = activeClubRecord();
+      const joinedFirstClub = !hadActiveClub && Boolean(activeClub);
+      if (joinedFirstClub) {
+        await loadKoshienOnlineState({ force: true });
+        if (!refreshCurrent()) return false;
+        pathway.message = `「${activeClub.league_name}」への参加が承認されました。`;
+        pathway.messageKind = "";
+        render();
+        return true;
+      }
+
+      if (!requests.some((item) => item.request_status === "pending")) {
+        pathway.message = "参加申請の状況が更新されました。クラブの参加状況を確認してください。";
+        pathway.messageKind = "";
+      }
+      renderClubPathways();
+      return true;
+    } catch {
+      // A passive resume check must not replace the existing state with a false success or noisy offline error.
+      return false;
+    }
+  })();
+
+  clubMembershipResumeRefresh = request;
+  try {
+    return await request;
+  } finally {
+    if (clubMembershipResumeRefresh === request) clubMembershipResumeRefresh = null;
+  }
 }
 
 async function handleClubPathwayAction(button) {
@@ -8975,6 +9048,10 @@ window.addEventListener("storage", (event) => {
   if (els.saveButton && workspace.ids.has(state.event?.id)) {
     els.saveButton.textContent = "別タブで変更・未保存";
   }
+});
+
+document.addEventListener("visibilitychange", () => {
+  if (document.visibilityState === "visible") void refreshPendingClubMembershipOnResume();
 });
 
 els.themeToggle?.addEventListener("click", () => {
