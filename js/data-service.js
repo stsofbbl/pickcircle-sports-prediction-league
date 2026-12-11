@@ -633,17 +633,19 @@
     const supabase = await supabaseClient();
     const current = config();
     const user = await window.YosoSupabase.sessionUser();
-    if (!supabase || !user || !current.inviteCode) return null;
+    const leagueId = String(current.activeLeagueId || "").trim();
+    const inviteCode = String(current.inviteCode || "").trim();
+    if (!supabase || !user || (!leagueId && !inviteCode)) return null;
 
     const { data: existingLeagues } = await supabase
       .from("leagues")
       .select("id, name, invite_code")
-      .eq("invite_code", current.inviteCode)
+      .eq(leagueId ? "id" : "invite_code", leagueId || inviteCode)
       .limit(1);
     if (existingLeagues?.length) {
       const existingLeague = existingLeagues[0];
       const membership = await getCurrentMembership(user.id);
-      if (membership) return existingLeague;
+      if (String(membership?.league_id || "") === String(existingLeague.id)) return existingLeague;
     }
     return null;
   }
