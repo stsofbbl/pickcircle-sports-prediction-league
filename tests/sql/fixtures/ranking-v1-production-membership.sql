@@ -157,8 +157,8 @@ CREATE TRIGGER prevent_owner_account_deletion BEFORE DELETE ON auth.users FOR EA
 -- Seed bindings for the historical fixture only, which was inserted before
 -- prototype installation. Deliberately malformed/missing-player cases are
 -- left to the existing negative finalization tests.
-INSERT INTO ranking_v1_private.prediction_players
- SELECT p.event_id,p.user_id,e.league_id,pl.id
+INSERT INTO ranking_v1_private.prediction_players(event_id,user_id,league_id,player_id,submission_slot)
+ SELECT p.event_id,p.user_id,e.league_id,pl.id,row_number() OVER (PARTITION BY p.event_id ORDER BY p.id)
  FROM public.predictions p JOIN public.events e ON e.id=p.event_id
  JOIN public.players pl ON pl.league_id=e.league_id AND pl.profile_id=p.user_id
  WHERE e.preset_type='ranking_v1';

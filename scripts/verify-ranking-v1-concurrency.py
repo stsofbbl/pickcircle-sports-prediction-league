@@ -77,7 +77,85 @@ def wait_blocked(name, holder_pid, waiter):
         assert time.monotonic() < end, "event update never waited for prediction"
         time.sleep(0.05)
 
+def verify_last_prediction_place():
+    event = "a0000000-0000-4000-8000-000000000016"
+    create_event(event, "1 day")
+    # 199 synthetic members submit through the same RPC as the browser.
+    sql(f"""CREATE TEMP TABLE capacity_members AS
+        SELECT ('10000000-0000-4000-8000-'||lpad(i::text,12,'0'))::uuid AS id FROM generate_series(1,199) i;
+        INSERT INTO auth.users SELECT id FROM capacity_members;
+        INSERT INTO public.profiles(id,auth_user_id,display_name) SELECT id,id,'Fixture' FROM capacity_members;
+        INSERT INTO public.league_members(league_id,user_id,role) SELECT '{CLUB}',id,'member' FROM capacity_members;
+        INSERT INTO public.players(league_id,profile_id,display_name) SELECT '{CLUB}',id,'Fixture' FROM capacity_members;
+        GRANT SELECT ON capacity_members TO authenticated;
+        SET ROLE authenticated;
+        DO $fill$ DECLARE u uuid; BEGIN FOR u IN SELECT id FROM capacity_members LOOP
+          PERFORM set_config('request.jwt.claim.sub',u::text,true);
+          PERFORM public.ranking_v1_api_save('{CLUB}','{event}',u,{PICK});
+        END LOOP; END $fill$;""")
+    def compete_for_last_place(label):
+        first = start()
+        send(first, "SELECT pg_backend_pid();")
+        holder = int(line(first))
+        send(first, "BEGIN;" + auth(MEMBER) + insert(event, MEMBER))
+        assert line(first) == event
+        second = start()
+        send(second, f"SET application_name='{label}'; SET statement_timeout='15s';" +
+             auth(OWNER) + insert(event, OWNER))
+        wait_blocked(label, holder, second)
+        return first, second
+
+    def withdraw(uid):
+        sql(auth(uid) + f"DELETE FROM public.predictions WHERE event_id='{event}' AND user_id='{uid}';")
+
+    # Both claimants initially see just slot 200. While one waits on the
+    # other's transaction, a committed withdrawal opens a different place.
+    withdrawing = "10000000-0000-4000-8000-000000000001"
+    a, b = compete_for_last_place("ranking_v1_concurrent_withdrawal")
+    withdraw(withdrawing)
+    send(a, "COMMIT;")
+    finish(a)
+    assert finish(b) == event
+    assert sql(f"SELECT count(*) FROM public.predictions WHERE event_id='{event}';") == "200"
+    withdraw(MEMBER)
+    withdraw(OWNER)
+    assert sql(auth(withdrawing) + insert(event, withdrawing)) == event
+
+    a, b = compete_for_last_place("ranking_v1_last_place")
+    send(a, "COMMIT;")
+    finish(a)
+    finish(b, expected="PT409: ranking prediction capacity reached")
+    # At capacity the winner may edit via upsert; removing membership retains
+    # their submitted history and must not free another place.
+    edit = """'{"version":1,"candidateIds":["d","c","b","a"]}'::jsonb"""
+    save = f"SELECT public.ranking_v1_api_save('{CLUB}','{event}','{MEMBER}',{edit})->'prediction'={edit};"
+    assert sql(auth(MEMBER) + save) == "t"
+    assert sql(auth(OWNER) + f"SELECT public.remove_club_member('{CLUB}','{MEMBER}')->>'removed';") == "true"
+    sql(auth(OWNER) + insert(event, OWNER), error="PT409: ranking prediction capacity reached")
+    sql(f"UPDATE public.league_members SET membership_status='active' WHERE league_id='{CLUB}' AND user_id='{MEMBER}';")
+    assert sql(auth(MEMBER) + save) == "t"
+    assert sql(f"SELECT count(*) FROM public.predictions WHERE event_id='{event}';") == "200"
+    # Authorized withdrawal of the prediction itself releases one place.
+    withdraw(MEMBER)
+    assert sql(auth(OWNER) + insert(event, OWNER)) == event
+    sql(auth(MEMBER) + insert(event, MEMBER), error="PT409: ranking prediction capacity reached")
+    assert sql(f"SELECT count(*) FROM public.predictions WHERE event_id='{event}';") == "200"
+    # Advance only the synthetic deadline. Verify the disputed boundary all the
+    # way through the normal close, review, finalization and published snapshot.
+    sql(f"""BEGIN; SET LOCAL session_replication_role='replica';
+        UPDATE public.events SET prediction_deadline=clock_timestamp()-interval '1 second' WHERE id='{event}'; COMMIT;""")
+    actor_scope = f"'{CLUB}','{event}','{OWNER}'"
+    assert sql(auth(OWNER) + f"SELECT public.ranking_v1_api_close({actor_scope})->>'status';") == "resultWait"
+    revision = sql(auth(OWNER) + f"SELECT public.ranking_v1_api_review({actor_scope})->>'revision';")
+    assert sql(auth(OWNER) + f"SELECT public.ranking_v1_api_finalize({actor_scope},'{revision}',{PICK})->>'scoreCount';") == "200"
+    assert sql(auth(MEMBER) + f"""SELECT jsonb_array_length(s->'publishedPredictions')=200
+        AND jsonb_array_length(s->'ranking')=200 FROM public.ranking_v1_api_snapshot('{CLUB}','{event}','{MEMBER}') AS s;""") == "t"
+    print("PASS: concurrent last place, edits, removal/rejoin, withdrawal and publication of all 200 ranked entries")
+
+
 try:
+    verify_last_prediction_place()
+
     # Exact NOWAIT error, followed by a successful retry with no extra row.
     create_event("a0000000-0000-4000-8000-000000000011", "1 day")
     a=start()

@@ -118,3 +118,11 @@ test("capacity failure is specific, clears stale view and preserves mutation unc
  await assert.rejects(h.controller.save(pick),e=>e===cap);
  assert.equal(h.controller.getState().error,"confirmed_reload_failed");
 });
+
+test("a full event reports a rejected new submission without retrying",async()=>{
+ const h=harness();await h.controller.refresh();
+ h.respond(async()=>({error:{code:"PT409",message:"ranking prediction capacity reached"}}));
+ await assert.rejects(h.controller.save(pick));
+ assert.equal(h.controller.getState().error,"prediction_capacity_reached");
+ assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_snapshot","ranking_v1_api_save"]);
+});
