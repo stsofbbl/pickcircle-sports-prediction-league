@@ -3045,6 +3045,20 @@ function clubPathwayMarkup({ compact = false } = {}) {
   const clubSummary = activeClub
     ? `<div><h3>${escapeHtml(activeClub.league_name)}</h3><p>${escapeHtml(clubRoleLabel(currentRole))}として参加中です。</p>${["owner", "co_owner", "admin"].includes(currentRole) ? `<small class="club-invite-code">招待コード: ${escapeHtml(activeClub.invite_code || "")}</small>` : ""}</div>`
     : `<div><h3>クラブ</h3><p>現在はどのクラブにも所属していません。</p></div>`;
+  const clubSwitcherMarkup = clubPathwayState.myClubs.length > 1
+    ? `<div class="club-switcher" aria-label="所属クラブの切り替え">
+        <strong>所属クラブを切り替える</strong>
+        <div class="club-switcher-list">
+          ${clubPathwayState.myClubs.map((club) => {
+            const isActive = String(club.league_id) === String(activeClub?.league_id || "");
+            return `<div class="club-switcher-row${isActive ? " is-active" : ""}">
+              <div><strong>${escapeHtml(club.league_name)}</strong><small>${escapeHtml(clubRoleLabel(club.membership_role))}</small></div>
+              <button class="ghost-button small-button" type="button" data-club-action="switch-club" data-club-league-id="${escapeAttr(club.league_id)}" ${isActive || !canUseClub || clubPathwayState.busy ? "disabled" : ""}>${isActive ? "使用中" : "切り替える"}</button>
+            </div>`;
+          }).join("")}
+        </div>
+      </div>`
+    : "";
   const renameValue = activeClub
     && clubPathwayState.renameLeagueId === String(activeClub.league_id)
     && clubPathwayState.renameName !== null
@@ -3097,6 +3111,7 @@ function clubPathwayMarkup({ compact = false } = {}) {
         <button class="ghost-button small-button" type="button" data-club-action="show-join" ${buttonDisabled}>クラブに参加する</button>
       </div>
     </div>
+    ${clubSwitcherMarkup}
     ${modeMarkup}
     ${pendingMarkup}
     ${adminRequestsMarkup}
@@ -3132,12 +3147,12 @@ function saveActiveClub(club) {
   const nextConfig = {
     activeLeagueId: leagueId,
     leagueName: state.leagueName,
+    inviteCode: club.invite_code || "",
   };
-  if (club.invite_code) nextConfig.inviteCode = club.invite_code;
   window.YosoSupabase?.saveConfig?.(nextConfig);
   state.connection = normalizeConnectionSettings({
     ...state.connection,
-    leagueId: club.invite_code || state.connection?.leagueId,
+    leagueId: club.invite_code || "",
   });
   onlineLeagueId = leagueId;
   if (leagueChanged) {
@@ -3335,6 +3350,7 @@ async function handleClubPathwayAction(button) {
   const readValue = (selector) => submittedValues[selector] || "";
   const league = window.YosoDataService?.league;
   const hadActiveClub = Boolean(activeClubRecord());
+  let reloadAfterClubSwitch = false;
   if (action === "lookup-invite") clubPathwayState.inviteCode = readValue("[data-club-invite-code]");
   if (action === "search") {
     clubPathwayState.searchQuery = readValue("[data-club-search-query]");
@@ -3357,7 +3373,15 @@ async function handleClubPathwayAction(button) {
   clubPathwayState.busy = true;
   renderClubPathways();
   try {
-    if (action === "refresh-membership") {
+    if (action === "switch-club") {
+      const targetLeagueId = String(button.dataset.clubLeagueId || "");
+      const targetClub = clubPathwayState.myClubs.find((club) => String(club.league_id) === targetLeagueId);
+      if (!targetClub) throw new Error("切り替え先のクラブを確認できませんでした。最新状態を読み直してください。");
+      if (String(activeClubRecord()?.league_id || "") === targetLeagueId) return;
+      saveActiveClub(targetClub);
+      clubPathwayState.message = `「${targetClub.league_name}」へ切り替えています。`;
+      reloadAfterClubSwitch = true;
+    } else if (action === "refresh-membership") {
       const refreshed = await refreshClubPathwayData({ renderAfter: false });
       if (!refreshed) throw new Error(clubPathwayState.message || "クラブ情報を取得できませんでした。");
       const activeClub = activeClubRecord();
@@ -3434,7 +3458,7 @@ async function handleClubPathwayAction(button) {
       clubPathwayState.message = "クラブを削除しました。";
     }
     clubPathwayState.messageKind = "";
-    if (action !== "refresh-membership") await refreshClubPathwayData({ renderAfter: false });
+    if (!["refresh-membership", "switch-club"].includes(action)) await refreshClubPathwayData({ renderAfter: false });
     if (action === "create" && actionCurrent()) await loadKoshienOnlineState({ force: true });
   } catch (error) {
     if (!actionCurrent()) return;
@@ -3443,7 +3467,8 @@ async function handleClubPathwayAction(button) {
   } finally {
     if (clubPathwayState === pathway) {
       clubPathwayState.busy = false;
-      render();
+      if (reloadAfterClubSwitch) window.location.reload();
+      else render();
     }
   }
 }
