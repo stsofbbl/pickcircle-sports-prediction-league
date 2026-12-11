@@ -2648,6 +2648,27 @@ function activeClubRecord() {
     || null;
 }
 
+function onlineClubWorkspaceKey(userId, leagueId) {
+  return `${STORAGE_KEY}:online:${encodeURIComponent(String(userId || ""))}:${encodeURIComponent(String(leagueId || ""))}`;
+}
+
+function stageLocalWorkspaceForClubSwitch(targetClub) {
+  const userId = String(currentAuthUser()?.id || "");
+  const currentLeagueId = String(activeClubRecord()?.league_id || onlineLeagueId || "");
+  const targetLeagueId = String(targetClub?.league_id || "");
+  if (!userId || !currentLeagueId || !targetLeagueId || currentLeagueId === targetLeagueId) return;
+  try {
+    localStorage.setItem(onlineClubWorkspaceKey(userId, currentLeagueId), JSON.stringify(state));
+    const storedTarget = localStorage.getItem(onlineClubWorkspaceKey(userId, targetLeagueId));
+    const targetState = storedTarget
+      ? normalizeState({ ...createDefaultState(), ...JSON.parse(storedTarget) })
+      : createDefaultState();
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(targetState));
+  } catch {
+    throw new Error("端末内のクラブ別データを安全に切り替えられませんでした。ブラウザの保存領域を確認してください。");
+  }
+}
+
 function readClubInvitation(search) {
   const params = new URLSearchParams(search);
   const code = (params.get("joinCode") || params.get("inviteCode") || "").trim();
@@ -3019,6 +3040,7 @@ async function handleClubPathwayAction(button) {
       const targetClub = clubPathwayState.myClubs.find((club) => String(club.league_id) === targetLeagueId);
       if (!targetClub) throw new Error("切り替え先のクラブを確認できませんでした。最新状態を読み直してください。");
       if (String(activeClubRecord()?.league_id || "") === targetLeagueId) return;
+      stageLocalWorkspaceForClubSwitch(targetClub);
       saveActiveClub(targetClub);
       clubPathwayState.message = `「${targetClub.league_name}」へ切り替えています。`;
       reloadAfterClubSwitch = true;
