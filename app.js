@@ -251,6 +251,8 @@ const els = {
   homeTotalScore: document.querySelector("#homeTotalScore"),
   homeReadinessPanel: document.querySelector("#homeReadinessPanel"),
   clubPathwayHosts: [...document.querySelectorAll("[data-club-pathway-host]")],
+  clubRequestNav: document.querySelector("[data-club-request-nav]"),
+  clubRequestBadge: document.querySelector("[data-club-request-badge]"),
   homeTournamentCards: document.querySelector("#homeTournamentCards"),
   activeTournamentCards: document.querySelector("#activeTournamentCards"),
   activeEventManager: document.querySelector("#activeEventManager"),
@@ -2707,6 +2709,16 @@ function clubPathwayMessageMarkup() {
   return `<p class="auth-message ${clubPathwayState.messageKind === "error" ? "is-error" : ""}" role="status">${escapeHtml(clubPathwayState.message)}</p>`;
 }
 
+function renderClubRequestBadge() {
+  if (!els.clubRequestNav || !els.clubRequestBadge) return;
+  const activeClub = activeClubRecord();
+  const canReview = Boolean(activeClub && ["owner", "co_owner", "admin"].includes(activeClub.membership_role));
+  const count = canReview ? clubPathwayState.pendingRequests.length : 0;
+  els.clubRequestBadge.hidden = count === 0;
+  els.clubRequestBadge.textContent = count > 99 ? "99+" : String(count);
+  els.clubRequestNav.setAttribute("aria-label", count ? `設定、未処理の加入申請${count}件` : "設定");
+}
+
 function clubPathwayMarkup({ compact = false } = {}) {
   const user = currentAuthUser();
   const activeClub = activeClubRecord();
@@ -2730,7 +2742,7 @@ function clubPathwayMarkup({ compact = false } = {}) {
     : "";
   const adminRequestsMarkup = canReview && clubPathwayState.pendingRequests.length
     ? `<div class="club-request-list club-admin-request-list">
-      <strong>加入申請</strong>
+      <strong>加入申請 ${clubPathwayState.pendingRequests.length}件</strong>
       ${clubPathwayState.pendingRequests.map((request) => `
         <div class="club-request-row">
           <div><strong>${escapeHtml(request.requester_display_name || "参加希望者")}</strong><small>${escapeHtml(formatDateTime(request.requested_at))}</small></div>
@@ -2808,6 +2820,7 @@ function renderClubPathways() {
   els.clubPathwayHosts.forEach((host) => {
     host.innerHTML = clubPathwayMarkup({ compact: host.dataset.clubPathwayContext === "home" });
   });
+  renderClubRequestBadge();
 }
 
 function setClubPathwayMessage(message = "", kind = "") {

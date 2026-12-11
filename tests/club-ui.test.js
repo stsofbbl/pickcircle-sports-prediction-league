@@ -109,6 +109,16 @@ test("club member actions match Owner, Co-Owner, and Member permissions", () => 
   assert.doesNotMatch(body, /!isOwner && \(isClubOwner\(\)/);
 });
 
+test("club owners see a mobile navigation badge for pending join requests", () => {
+  assert.match(html, /data-club-request-nav aria-label="設定"/);
+  assert.match(html, /data-club-request-badge hidden aria-hidden="true"/);
+  assert.match(app, /function renderClubRequestBadge\(\)/);
+  assert.match(app, /設定、未処理の加入申請\$\{count\}件/);
+  assert.match(app, /加入申請 \$\{clubPathwayState\.pendingRequests\.length\}件/);
+  assert.match(css, /\.nav-badge\s*\{/);
+  assert.match(css, /\.nav-badge\[hidden\]/);
+});
+
 test("the exact four-player database error is presented in Japanese", () => {
   assert.match(service, /exactly four submitted players are required/i);
   assert.match(service, /予想を提出済みの参加者が4人必要です/);
