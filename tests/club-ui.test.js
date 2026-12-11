@@ -81,6 +81,17 @@ test("a pending join request can refresh into the first approved club", () => {
   assert.match(app, /受付中の大会を確認できます。/);
 });
 
+test("a pending member checks approval once when the app becomes visible", () => {
+  assert.match(app, /const CLUB_MEMBERSHIP_RESUME_MIN_INTERVAL_MS = 60 \* 1000/);
+  assert.match(app, /function hasPendingClubMembershipRequest\(\)/);
+  assert.match(app, /async function refreshPendingClubMembershipOnResume\(\)/);
+  assert.match(app, /document\.addEventListener\("visibilitychange"/);
+  assert.match(app, /document\.visibilityState === "visible"/);
+  assert.match(app, /clubPathwayState === pathway/);
+  assert.match(app, /String\(currentAuthUser\(\)\?\.id \|\| ""\) === userId/);
+  assert.doesNotMatch(app, /setInterval\(refreshPendingClubMembershipOnResume/);
+});
+
 test("the rewritten my page keeps club entry while owner rename and delete stay in settings", () => {
   assert.match(html, /data-club-pathway-host data-club-pathway-context="home"/);
   assert.match(app, /clubPathwayMarkup\(\{ compact = false \} = \{\}\)/);
