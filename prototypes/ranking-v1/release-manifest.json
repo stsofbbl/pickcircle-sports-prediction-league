@@ -2,7 +2,7 @@
   "format": 1,
   "pr": 60,
   "review_only": true,
-  "source_commit": "fe673a905d3721ce6d92be2ba8a3b7d10acbe6a1",
+  "source_commit": "46a489c19aef1096196b277a09866c9e641232db",
   "depends_on": [
     62,
     58
@@ -18,7 +18,7 @@
     },
     {
       "path": "prototypes/ranking-v1/membership-integrity.sql",
-      "blob": "f7327259e347840463bab76028496c0df3af4a8a"
+      "blob": "03a30a2871bef867090840aa573567cd4fd5b4b4"
     },
     {
       "path": "prototypes/ranking-v1/api.sql",
