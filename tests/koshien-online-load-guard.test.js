@@ -52,6 +52,7 @@ function createSyncHarness({ loadedEventId = "", loadSnapshot, refreshError = nu
     render() {
       context.persist();
     },
+    renderOnlineTournamentLoadSurfaces() {},
     setConnectionMessage() {},
     koshienLoadSkipMessage: (reason) => reason,
     state: {
@@ -89,6 +90,7 @@ function createSyncHarness({ loadedEventId = "", loadSnapshot, refreshError = nu
     onlineLeagueId: "league-id",
     onlineKoshienEventId: "event-id",
     loadedKoshienOnlineEventId: loadedEventId,
+    onlineKoshienLoadState: { status: "idle", reason: "" },
     pendingKoshienSyncTimer: null,
     pendingKoshienLoadPromise: null,
     pendingKoshienLoadScope: null, onlineKoshienScopeVersion: 0,
@@ -129,6 +131,19 @@ test("an empty online snapshot replaces startup state without sending old local 
 
   assert.deepEqual(saveCalls, []);
   assert.equal(context.loadedKoshienOnlineEventId, "event-id");
+  assert.equal(context.onlineKoshienLoadState.status, "ready");
+});
+
+test("a club without an online event is exposed as empty instead of showing local data", async () => {
+  const { context } = createSyncHarness({
+    loadSnapshot: async () => ({ skipped: true, reason: "koshien event is not found" }),
+  });
+
+  await context.loadKoshienOnlineState({ force: true });
+
+  assert.equal(context.onlineKoshienLoadState.status, "empty");
+  assert.equal(context.onlineKoshienLoadState.reason, "koshien event is not found");
+  assert.equal(context.loadedKoshienOnlineEventId, "");
 });
 
 test("an explicit save is allowed only after the formal online event has loaded", async () => {
@@ -175,6 +190,7 @@ test("a failed online reload clears the save gate and cannot send stale local st
 
   assert.equal(result?.skipped, true);
   assert.deepEqual(saveCalls, []);
+  assert.equal(context.onlineKoshienLoadState.status, "error");
 });
 
 test("a partially failed online refresh cannot leave saving enabled", async () => {

@@ -348,6 +348,7 @@ let onlineLeagueAdminMessage = "";
 let onlineLeagueAdminSaving = null;
 let loadedKoshienOnlineEventId = "";
 let loadedKoshienResultRevision = "";
+let onlineKoshienLoadState = { status: "idle", reason: "" };
 const clubInvitation = isSupabaseAuthEnabled() ? readClubInvitation(window.location.search) : null;
 const clubEntryFields = {
   mode: clubInvitation ? "join" : "",
@@ -1922,6 +1923,8 @@ async function loadKoshienOnlineState({ force = false, exactEventId = "", expect
   const request = { scope };
   pendingKoshienLoadScope = request;
   const requestIsCurrent = () => pendingKoshienLoadScope === request;
+  onlineKoshienLoadState = { status: "loading", reason: "" };
+  renderOnlineTournamentLoadSurfaces();
   setConnectionMessage("Supabaseから甲子園データを読み込んでいます...");
   pendingKoshienLoadPromise = (async () => {
     let appliedScope = scope;
@@ -1954,20 +1957,32 @@ async function loadKoshienOnlineState({ force = false, exactEventId = "", expect
         if (!requestIsCurrent() || !isOnlineKoshienScopeCurrent(appliedScope)
           || appliedScope.userId !== scope.userId || appliedScope.leagueId !== leagueId
           || appliedScope.eventId !== eventId) return null;
+        onlineKoshienLoadState = { status: "ready", reason: "" };
         lastKoshienOnlineLoadUserId = scope.userId;
         loadedKoshienOnlineEventId = eventId;
         render();
         setConnectionMessage(`Supabaseから甲子園データを読み込みました。${snapshot.predictionsPublic ? "締切後のため他メンバーの予想も取得しています。" : "締切前のため自分の予想だけ取得しています。"}`);
       } else if (snapshot?.skipped) {
+        onlineKoshienLoadState = {
+          status: snapshot.reason === "koshien event is not found" ? "empty" : "unavailable",
+          reason: snapshot.reason || "",
+        };
+        renderOnlineTournamentLoadSurfaces();
         setConnectionMessage(koshienLoadSkipMessage(snapshot.reason));
+      } else {
+        onlineKoshienLoadState = { status: "unavailable", reason: "unexpected response" };
+        renderOnlineTournamentLoadSurfaces();
+        setConnectionMessage("大会情報を確認できませんでした。再試行してください。");
       }
       return snapshot;
     } catch (error) {
       if (!requestIsCurrent() || !isOnlineKoshienScopeCurrent(appliedScope)) return null;
       loadedKoshienOnlineEventId = "";
       loadedKoshienResultRevision = "";
+      onlineKoshienLoadState = { status: "error", reason: "" };
+      renderOnlineTournamentLoadSurfaces();
       console.warn("Koshien Supabase load failed", error);
-      setConnectionMessage("Supabaseから甲子園データを読み込めませんでした。オンライン保存は未確認です。再読込してください。");
+      setConnectionMessage("Supabaseから大会データを読み込めませんでした。オンライン保存は未確認です。再試行してください。");
       return null;
     } finally {
       if (requestIsCurrent()) {
@@ -3495,8 +3510,82 @@ async function handleClubPathwayAction(button) {
   }
 }
 
+function onlineTournamentLoadView() {
+  if (!isSupabaseAuthEnabled() || !currentAuthUser()) return null;
+  const activeClub = activeClubRecord();
+  const status = onlineKoshienLoadState.status === "idle" ? "loading" : onlineKoshienLoadState.status;
+  return {
+    status,
+    reason: onlineKoshienLoadState.reason,
+    clubName: activeClub?.league_name || state.leagueName || "参加中のクラブ",
+  };
+}
+
+function onlineTournamentLoadMarkup(view, { compact = false } = {}) {
+  const descriptions = {
+    loading: {
+      kicker: "大会を確認中",
+      title: "オンライン大会を読み込んでいます",
+      detail: "クラブに登録された大会を確認しています。",
+    },
+    empty: {
+      kicker: "大会未登録",
+      title: "受付中の大会はまだありません",
+      detail: "クラブの大会が準備されると、ここに表示されます。",
+    },
+    unavailable: {
+      kicker: "確認が必要",
+      title: view.reason === "league is not ready" ? "参加クラブを確認できません" : "大会情報を取得できません",
+      detail: view.reason === "Supabase session is not ready"
+        ? "ログイン状態を確認して、もう一度お試しください。"
+        : "クラブの選択状態を確認して、もう一度お試しください。",
+    },
+    error: {
+      kicker: "通信エラー",
+      title: "大会情報を取得できませんでした",
+      detail: "通信環境を確認して再試行してください。端末内の別大会は表示していません。",
+    },
+  };
+  const content = descriptions[view.status] || descriptions.loading;
+  const retry = view.status === "loading" ? "" : `
+    <button class="ghost-button small-button" type="button" data-online-tournament-retry>再確認</button>`;
+  return `
+    <article class="tournament-card online-tournament-state ${compact ? "is-compact" : ""}" data-online-tournament-state="${escapeAttr(view.status)}" aria-live="polite">
+      <div class="tournament-main">
+        <span class="sport-icon" aria-hidden="true">◎</span>
+        <div>
+          <span class="match-kicker">${escapeHtml(content.kicker)} / ${escapeHtml(view.clubName)}</span>
+          <strong>${escapeHtml(content.title)}</strong>
+          <small>${escapeHtml(content.detail)}</small>
+        </div>
+      </div>
+      ${retry ? `<div class="tournament-actions">${retry}</div>` : ""}
+    </article>`;
+}
+
+function renderOnlineTournamentLoadSurfaces() {
+  renderDashboard();
+  renderActiveTournaments();
+  renderActiveEventManager();
+}
+
 function renderDashboard() {
   const participant = currentParticipantName();
+  const onlineLoadView = onlineTournamentLoadView();
+  if (onlineLoadView && onlineLoadView.status !== "ready") {
+    if (els.homeClubLine) els.homeClubLine.textContent = `${onlineLoadView.clubName} / オンライン`;
+    if (els.homeParticipantName) els.homeParticipantName.textContent = participant;
+    if (els.homeOpenCount) els.homeOpenCount.textContent = "—";
+    if (els.homeMissingTournamentCount) els.homeMissingTournamentCount.textContent = "—";
+    if (els.homeMonthScore) els.homeMonthScore.textContent = "—";
+    if (els.homeTotalScore) els.homeTotalScore.textContent = "—";
+    if (els.homeReadinessPanel) {
+      els.homeReadinessPanel.hidden = true;
+      els.homeReadinessPanel.innerHTML = "";
+    }
+    if (els.homeTournamentCards) els.homeTournamentCards.innerHTML = onlineTournamentLoadMarkup(onlineLoadView);
+    return;
+  }
   const scores = calculateScores();
   const myScore = scores.find((row) => row.name === participant)?.score || 0;
   const openEvents = eventsByStatus("open");
@@ -3510,6 +3599,7 @@ function renderDashboard() {
   if (els.homeMonthScore) els.homeMonthScore.textContent = formatScore(myScore);
   if (els.homeTotalScore) els.homeTotalScore.textContent = formatScore(myScore);
   if (els.approvalRuleText) els.approvalRuleText.textContent = `結果確定には${approvalRequired}人の承認が必要`;
+  if (els.homeReadinessPanel) els.homeReadinessPanel.hidden = false;
   renderHomeReadinessPanel({ participant, missingTournamentCount, openEvents });
   renderApprovalPolicy();
 
@@ -3579,6 +3669,11 @@ function koshienRuleGuideMarkup({ event = state.event, compact = false, summaryL
 
 function renderActiveTournaments() {
   if (!els.activeTournamentCards) return;
+  const onlineLoadView = onlineTournamentLoadView();
+  if (onlineLoadView && onlineLoadView.status !== "ready") {
+    els.activeTournamentCards.innerHTML = onlineTournamentLoadMarkup(onlineLoadView);
+    return;
+  }
   const activeEvents = eventsByStatus("open", "resultWait", "finalized");
   els.activeTournamentCards.innerHTML = activeEvents.length
     ? activeEvents.map((event) => ["resultWait", "finalized"].includes(event.status)
@@ -3596,6 +3691,14 @@ function renderActiveTournaments() {
 
 function renderActiveEventManager() {
   if (!els.activeEventManager) return;
+  const managerSection = els.activeEventManager.closest?.(".active-event-manager-section");
+  const onlineLoadView = onlineTournamentLoadView();
+  if (onlineLoadView && onlineLoadView.status !== "ready") {
+    if (managerSection) managerSection.hidden = true;
+    els.activeEventManager.innerHTML = "";
+    return;
+  }
+  if (managerSection) managerSection.hidden = false;
   const event = state.event;
   if (!event?.id) {
     els.activeEventManager.innerHTML = emptyTournamentMarkup("管理する大会がありません");
@@ -8966,6 +9069,12 @@ async function archiveOnlineKoshienEvent(item, requestedStatus) {
 }
 
 document.addEventListener("click", async (event) => {
+  const onlineTournamentRetry = event.target.closest("[data-online-tournament-retry]");
+  if (onlineTournamentRetry) {
+    onlineTournamentRetry.disabled = true;
+    await loadKoshienOnlineState({ force: true });
+    return;
+  }
   const clubButton = event.target.closest("[data-club-action]");
   if (clubButton) {
     handleClubPathwayAction(clubButton);
