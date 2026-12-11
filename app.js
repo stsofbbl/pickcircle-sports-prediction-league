@@ -3512,6 +3512,8 @@ async function handleClubPathwayAction(button) {
 
 function onlineTournamentLoadView() {
   if (!isSupabaseAuthEnabled() || !currentAuthUser()) return null;
+  if (typeof scopedLocalWorkspaceReady === "function" && scopedLocalWorkspaceReady()
+    && state.event?.id && baseTemplateId(state.event.templateId) !== "koshien") return null;
   const activeClub = activeClubRecord();
   const status = onlineKoshienLoadState.status === "idle" ? "loading" : onlineKoshienLoadState.status;
   return {
