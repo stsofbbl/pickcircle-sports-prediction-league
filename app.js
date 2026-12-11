@@ -1,6 +1,8 @@
 const STORAGE_KEY = "yoso-league-state-v1";
 const AUTH_USERS_KEY = "yoso-auth-users-v1";
 const AUTH_SESSION_KEY = "yoso-auth-session-v1";
+const CLUB_INVITATION_KEY = "yoso-club-invitation-v1";
+const CLUB_INVITATION_TTL_MS = 24 * 60 * 60 * 1000;
 const AUTH_PBKDF2_ITERATIONS = 120000;
 const AUTH_DEFAULT_IDLE_TIMEOUT_MINUTES = 10080;
 const AUTH_ACTIVITY_THROTTLE_MS = 30000;
@@ -2639,7 +2641,35 @@ function activeClubRecord() {
 function readClubInvitation(search) {
   const params = new URLSearchParams(search);
   const code = (params.get("joinCode") || params.get("inviteCode") || "").trim();
-  return /^[A-Z0-9]{6,32}$/.test(code) ? { code } : null;
+  if (/^[A-Z0-9]{6,32}$/.test(code)) {
+    try {
+      localStorage.setItem(CLUB_INVITATION_KEY, JSON.stringify({
+        code,
+        expiresAt: Date.now() + CLUB_INVITATION_TTL_MS,
+      }));
+    } catch {
+      // The current page still carries the invitation when storage is unavailable.
+    }
+    return { code };
+  }
+  try {
+    const stored = JSON.parse(localStorage.getItem(CLUB_INVITATION_KEY) || "null");
+    if (/^[A-Z0-9]{6,32}$/.test(stored?.code) && Number(stored.expiresAt) > Date.now()) {
+      return { code: stored.code };
+    }
+    clearClubInvitation();
+  } catch {
+    clearClubInvitation();
+  }
+  return null;
+}
+
+function clearClubInvitation() {
+  try {
+    localStorage.removeItem(CLUB_INVITATION_KEY);
+  } catch {
+    // Storage can be unavailable in private or constrained browser contexts.
+  }
 }
 
 function activeClubInviteUrl(club) {
@@ -2884,7 +2914,14 @@ async function handleClubPathwayAction(button) {
       clubPathwayState.searchResults = [];
       clubPathwayState.message = clubPathwayState.inviteMatch ? "" : "有効な招待コードが見つかりませんでした。";
     } else if (action === "request") {
+      const fromInvitation = Boolean(clubPathwayState.inviteCode)
+        && String(clubPathwayState.inviteMatch?.league_id || "") === String(button.dataset.clubLeagueId || "");
       const result = await league?.requestJoin?.({ leagueId: button.dataset.clubLeagueId });
+      if (fromInvitation) {
+        clearClubInvitation();
+        clubPathwayState.inviteCode = "";
+        clubPathwayState.inviteMatch = null;
+      }
       clubPathwayState.mode = "";
       clubPathwayState.message = result?.league_name ? `「${result.league_name}」へ参加申請しました。` : "参加申請しました。";
     } else if (action === "review") {
