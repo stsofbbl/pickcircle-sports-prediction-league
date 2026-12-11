@@ -9,7 +9,7 @@ const start = app.indexOf("function activeClubRecord()");
 const end = app.indexOf("\nfunction renderDashboard()", start);
 const clubFunctions = app.slice(start, end);
 
-function harness({ listMyClubs, listMyJoinRequests }) {
+function harness({ listMyClubs, listMyJoinRequests, activeLeagueId = "stale-club" }) {
   const savedConfigs = [];
   let onlineLoads = 0;
   const context = {
@@ -34,13 +34,16 @@ function harness({ listMyClubs, listMyJoinRequests }) {
     },
     onlineLeagueId: "",
     onlineKoshienEventId: "",
+    onlineKoshienCatalogSequence: 0,
+    onlineKoshienCatalog: { scope: "", rows: [], busy: false, error: "", truncated: false },
+    onlineAuthUser: { clubRole: "member", role: "member" },
     loadedKoshienOnlineEventId: "",
     lastKoshienOnlineLoadUserId: "",
     els: { clubPathwayHosts: [] },
     window: {
       location: { pathname: "/", origin: "https://example.test" },
       YosoSupabase: {
-        config: () => ({ activeLeagueId: "stale-club" }),
+        config: () => ({ activeLeagueId }),
         saveConfig: (value) => savedConfigs.push(value),
       },
       YosoDataService: {
@@ -54,6 +57,12 @@ function harness({ listMyClubs, listMyJoinRequests }) {
     isSupabaseAuthEnabled: () => true,
     currentAuthUser: () => ({ id: "user-1", clubRole: "member" }),
     normalizeConnectionSettings: (value) => value,
+    captureOnlineKoshienScope: () => ({ configLeagueId: activeLeagueId, leagueId: "" }),
+    isOnlineKoshienScopeCurrent: () => true,
+    invalidateOnlineKoshienScope: () => {},
+    refreshOnlineKoshienCatalog: async () => {},
+    activateScopedLocalWorkspace: () => false,
+    renderAuthState: () => {},
     render: () => {},
     loadKoshienOnlineState: async () => { onlineLoads += 1; },
   };
@@ -97,4 +106,18 @@ test("refresh failure stays visible and never claims membership success", async 
   assert.equal(h.onlineLoads(), 0);
   assert.equal(h.context.clubPathwayState.message, "通信に失敗しました");
   assert.equal(h.context.clubPathwayState.messageKind, "error");
+});
+
+test("a verified saved membership restores the runtime club after an identity switch", async () => {
+  const club = { league_id: "club-1", league_name: "予想クラブ", membership_role: "member", invite_code: "ABCDEF" };
+  const h = harness({
+    activeLeagueId: club.league_id,
+    listMyClubs: async () => [club],
+    listMyJoinRequests: async () => [],
+  });
+
+  await h.context.handleClubPathwayAction(h.button);
+
+  assert.equal(h.context.onlineLeagueId, club.league_id);
+  assert.ok(h.savedConfigs.some((value) => value.activeLeagueId === club.league_id));
 });
