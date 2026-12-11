@@ -21,28 +21,32 @@
         position: fixed;
         inset: 0;
         z-index: 9999;
+        display: grid;
+        place-items: center;
         width: 100%;
         height: 100vh;
         height: 100dvh;
         overflow: hidden;
-        background: #000;
+        background:
+          radial-gradient(circle at 50% 42%, rgba(240, 168, 190, 0.18), transparent 34%),
+          radial-gradient(circle at 24% 14%, rgba(121, 184, 255, 0.1), transparent 28%),
+          #050507;
       }
 
       .startup-splash img {
-        position: absolute;
-        inset: 0;
         display: block;
-        width: 100%;
-        height: 100%;
-        object-fit: contain;
+        width: min(42vw, 180px);
+        height: auto;
+        border-radius: 36px;
+        box-shadow: 0 26px 80px rgba(0, 0, 0, 0.48);
       }
     </style>
   </head>
   <body data-theme="dark">
-    <div class="startup-splash" id="startupSplash" aria-label="YOSO 夏の甲子園2026">
+    <div class="startup-splash" id="startupSplash" aria-label="YOSO">
       <img
-        src="./assets/yoso-koshien-2026-champion-splash.jpeg?v=20260822-1"
-        alt="YOSO2連覇 不正ニキ 優勝記念"
+        src="./assets/yoso-header-logo.png?v=20261211-startup"
+        alt="YOSO"
         fetchpriority="high"
       />
     </div>
