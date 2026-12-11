@@ -8,6 +8,7 @@ const app = fs.readFileSync(path.join(root, "app.js"), "utf8");
 const html = fs.readFileSync(path.join(root, "index.html"), "utf8");
 const css = fs.readFileSync(path.join(root, "styles.css"), "utf8");
 const service = fs.readFileSync(path.join(root, "js", "data-service.js"), "utf8");
+const homeDashboard = fs.readFileSync(path.join(root, "js", "home-dashboard.js"), "utf8");
 
 test("my page labels replace the former home display without changing the route", () => {
   assert.match(html, /href="#home" data-nav-page="home"[\s\S]*マイページ/);
@@ -48,6 +49,25 @@ test("club entry paths are visible on both the my page and settings with functio
   assert.match(app, /CLUB Owner/);
   assert.match(app, /Co-Owner/);
   assert.match(css, /@media \(max-width: 560px\)[\s\S]*\.club-pathway-panel/);
+});
+
+test("club invitation links require a valid generated code and wait for explicit join approval", () => {
+  assert.match(app, /function readClubInvitation\(search\)/);
+  assert.match(app, /\^\[A-Z0-9\]\{6,32\}\$/);
+  assert.match(app, /url\.searchParams\.set\("joinCode", code\)/);
+  assert.match(app, /data-club-action="copy-invite"/);
+  assert.match(app, /value="\$\{escapeAttr\(clubPathwayState\.inviteCode\)\}"/);
+  assert.match(app, /data-club-action="request"/);
+  assert.doesNotMatch(app, /clubInvitation[\s\S]{0,240}requestJoin/);
+});
+
+test("the rewritten my page keeps club entry while owner rename and delete stay in settings", () => {
+  assert.match(html, /data-club-pathway-host data-club-pathway-context="home"/);
+  assert.match(app, /clubPathwayMarkup\(\{ compact = false \} = \{\}\)/);
+  assert.match(app, /\$\{compact \? "" : ownerActionsMarkup\}/);
+  assert.match(app, /host\.dataset\.clubPathwayContext === "home"/);
+  assert.match(homeDashboard, /const clubPanel = panel\.querySelector\("\[data-club-pathway-host\]"\)/);
+  assert.match(homeDashboard, /home-active-heading"\)\.before\(clubPanel\)/);
 });
 
 test("club search and rename inputs survive the busy rerender", () => {
