@@ -189,6 +189,7 @@ const els = {
   themeToggle: document.querySelector("#themeToggle"),
   themeOptions: [...document.querySelectorAll("[data-theme-label]")],
   authScreen: document.querySelector("#authScreen"),
+  authTitle: document.querySelector("#authTitle"),
   authForm: document.querySelector("#authForm"),
   authRecoveryForm: document.querySelector("#authRecoveryForm"),
   authModeButtons: [...document.querySelectorAll("[data-auth-mode]")],
@@ -549,6 +550,9 @@ function renderAuthFormMode() {
   const online = isSupabaseAuthEnabled();
   const hasSupabaseConfig = Boolean(window.YosoSupabase?.hasConfig?.());
   const recovering = online && authRecoveryMode;
+  const authTitle = recovering ? "パスワード再設定" : authMode === "register" ? "新規登録" : "ログイン";
+  if (els.authTitle) els.authTitle.textContent = authTitle;
+  if (els.authScreen) els.authScreen.setAttribute("aria-label", authTitle);
   if (els.authForm) els.authForm.hidden = recovering;
   if (els.authRecoveryForm) els.authRecoveryForm.hidden = !recovering;
   if (els.authModeSwitch) els.authModeSwitch.hidden = recovering;
