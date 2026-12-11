@@ -935,6 +935,7 @@
   function ensureHomeShell() {
     const panel = document.querySelector("#home .dashboard-panel");
     if (!panel || panel.dataset.homeDashboardV2 === "true") return panel;
+    const clubPanel = panel.querySelector("[data-club-pathway-host]");
     panel.dataset.homeDashboardV2 = "true";
     panel.innerHTML = `
       <div class="section-heading home-page-heading">
@@ -949,6 +950,8 @@
         <span class="pill"><span id="homeOpenCount">0</span>件</span>
       </div>
       <div class="home-tournament-dashboards" id="homeTournamentCards"></div>`;
+
+    if (clubPanel) panel.querySelector(".home-active-heading").before(clubPanel);
 
     if (typeof els === "object" && els) {
       els.homeClubLine = document.querySelector("#homeClubLine");
