@@ -2717,7 +2717,12 @@ function clubPathwayMarkup({ compact = false } = {}) {
   const inviteUrl = activeClubInviteUrl(activeClub);
   const buttonDisabled = canUseClub && !clubPathwayState.busy ? "" : "disabled";
   const pendingMarkup = pendingRequests.length
-    ? `<div class="club-request-list">${pendingRequests.map((request) => `
+    ? `<div class="club-request-list">
+      <div class="club-request-row">
+        <div><strong>Ownerの承認待ち</strong><small>承認されたら最新状態を確認してください。</small></div>
+        <button class="ghost-button small-button" type="button" data-club-action="refresh-membership" ${buttonDisabled}>承認状況を更新</button>
+      </div>
+      ${pendingRequests.map((request) => `
       <div class="club-request-row">
         <span>申請中</span>
         <strong>${escapeHtml(request.league_name)}</strong>
@@ -2844,14 +2849,14 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
     clubPathwayState.myRequests = [];
     clubPathwayState.pendingRequests = [];
     if (renderAfter) renderClubPathways();
-    return;
+    return false;
   }
   try {
     const league = window.YosoDataService?.league;
     const clubs = await league?.listMyClubs?.() || [];
     clubPathwayState.myClubs = clubs;
     const requestedClub = activeClubRecord() || clubs[0];
-    if (!window.YosoSupabase?.config?.().activeLeagueId && requestedClub?.league_id) saveActiveClub(requestedClub);
+    if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
     const activeClub = activeClubRecord();
     const [requests, pending] = await Promise.all([
       league?.listMyJoinRequests?.() || [],
@@ -2864,8 +2869,11 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
   } catch (error) {
     clubPathwayState.message = error?.message || "クラブ情報を取得できませんでした。";
     clubPathwayState.messageKind = "error";
+    if (renderAfter) renderClubPathways();
+    return false;
   }
   if (renderAfter) renderClubPathways();
+  return true;
 }
 
 async function handleClubPathwayAction(button) {
@@ -2903,6 +2911,7 @@ async function handleClubPathwayAction(button) {
   };
   const readValue = (selector) => submittedValues[selector] || "";
   const league = window.YosoDataService?.league;
+  const hadActiveClub = Boolean(activeClubRecord());
   if (action === "lookup-invite") clubPathwayState.inviteCode = readValue("[data-club-invite-code]");
   if (action === "search") {
     clubPathwayState.searchQuery = readValue("[data-club-search-query]");
@@ -2922,7 +2931,19 @@ async function handleClubPathwayAction(button) {
   clubPathwayState.busy = true;
   renderClubPathways();
   try {
-    if (action === "create") {
+    if (action === "refresh-membership") {
+      const refreshed = await refreshClubPathwayData({ renderAfter: false });
+      if (!refreshed) throw new Error(clubPathwayState.message || "クラブ情報を取得できませんでした。");
+      const activeClub = activeClubRecord();
+      const joinedFirstClub = !hadActiveClub && Boolean(activeClub);
+      const stillPending = clubPathwayState.myRequests.some((request) => request.request_status === "pending");
+      if (joinedFirstClub) await loadKoshienOnlineState({ force: true });
+      clubPathwayState.message = joinedFirstClub
+        ? `「${activeClub.league_name}」に参加しました。受付中の大会を確認できます。`
+        : stillPending
+          ? "参加申請はOwnerの承認待ちです。承認後にもう一度更新してください。"
+          : "クラブの参加状態を更新しました。";
+    } else if (action === "create") {
       const club = await league?.createClub?.({ name: readValue("[data-club-create-name]") });
       if (!club?.league_id) throw new Error("クラブを作成できませんでした。");
       saveActiveClub(club);
@@ -2974,7 +2995,7 @@ async function handleClubPathwayAction(button) {
       clubPathwayState.message = "クラブを削除しました。";
     }
     clubPathwayState.messageKind = "";
-    await refreshClubPathwayData({ renderAfter: false });
+    if (action !== "refresh-membership") await refreshClubPathwayData({ renderAfter: false });
     if (action === "create") await loadKoshienOnlineState({ force: true });
   } catch (error) {
     clubPathwayState.message = error?.message || "クラブ操作に失敗しました。";

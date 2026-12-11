@@ -70,6 +70,17 @@ test("a pending invitation survives email confirmation and expires after one day
   assert.match(app, /if \(fromInvitation\)[\s\S]*clearClubInvitation\(\)/);
 });
 
+test("a pending join request can refresh into the first approved club", () => {
+  assert.match(app, /data-club-action="refresh-membership"/);
+  assert.match(app, /Ownerの承認待ち/);
+  assert.match(app, /if \(!activeClubRecord\(\) && requestedClub\?\.league_id\) saveActiveClub\(requestedClub\)/);
+  assert.match(app, /const joinedFirstClub = !hadActiveClub && Boolean\(activeClub\)/);
+  assert.match(app, /if \(!refreshed\) throw new Error\(clubPathwayState\.message/);
+  assert.match(app, /if \(joinedFirstClub\) await loadKoshienOnlineState\(\{ force: true \}\)/);
+  assert.match(app, /参加申請はOwnerの承認待ちです。承認後にもう一度更新してください。/);
+  assert.match(app, /受付中の大会を確認できます。/);
+});
+
 test("the rewritten my page keeps club entry while owner rename and delete stay in settings", () => {
   assert.match(html, /data-club-pathway-host data-club-pathway-context="home"/);
   assert.match(app, /clubPathwayMarkup\(\{ compact = false \} = \{\}\)/);
