@@ -61,6 +61,15 @@ test("club invitation links require a valid generated code and wait for explicit
   assert.doesNotMatch(app, /clubInvitation[\s\S]{0,240}requestJoin/);
 });
 
+test("a pending invitation survives email confirmation and expires after one day", () => {
+  assert.match(app, /const CLUB_INVITATION_KEY = "yoso-club-invitation-v1"/);
+  assert.match(app, /const CLUB_INVITATION_TTL_MS = 24 \* 60 \* 60 \* 1000/);
+  assert.match(app, /expiresAt: Date\.now\(\) \+ CLUB_INVITATION_TTL_MS/);
+  assert.match(app, /Number\(stored\.expiresAt\) > Date\.now\(\)/);
+  assert.match(app, /function clearClubInvitation\(\)/);
+  assert.match(app, /if \(fromInvitation\)[\s\S]*clearClubInvitation\(\)/);
+});
+
 test("the rewritten my page keeps club entry while owner rename and delete stay in settings", () => {
   assert.match(html, /data-club-pathway-host data-club-pathway-context="home"/);
   assert.match(app, /clubPathwayMarkup\(\{ compact = false \} = \{\}\)/);
