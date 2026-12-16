@@ -253,6 +253,7 @@ const els = {
   homeMonthScore: document.querySelector("#homeMonthScore"),
   homeTotalScore: document.querySelector("#homeTotalScore"),
   homeReadinessPanel: document.querySelector("#homeReadinessPanel"),
+  homeTournamentHeading: document.querySelector("#homeTournamentHeading"),
   clubPathwayHosts: [...document.querySelectorAll("[data-club-pathway-host]")],
   clubRequestNav: document.querySelector("[data-club-request-nav]"),
   clubRequestBadge: document.querySelector("[data-club-request-badge]"),
@@ -340,8 +341,6 @@ let authRecoveryMode = false;
 let lastAuthActivityWrite = 0;
 let onlineAuthUser = null;
 let onlineLeagueId = "";
-let onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
-let onlineKoshienCatalogSequence = 0;
 let onlineKoshienEventId = "";
 let onlineLeagueMembers = [];
 let onlineLeagueAdminMessage = "";
@@ -349,6 +348,10 @@ let onlineLeagueAdminSaving = null;
 let loadedKoshienOnlineEventId = "";
 let loadedKoshienResultRevision = "";
 let onlineKoshienLoadState = { status: "idle", reason: "" };
+let onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
+let onlineKoshienCatalogSequence = 0;
+let onlineKoshienSelectionBusy = "";
+let onlineKoshienSelectionRequest = null;
 const clubInvitation = isSupabaseAuthEnabled() ? readClubInvitation(window.location.search) : null;
 const clubEntryFields = {
   mode: clubInvitation ? "join" : "",
@@ -365,6 +368,7 @@ let clubPathwayState = {
   searchResults: [],
   inviteMatch: null,
   myClubs: [],
+  myClubsViewerId: "",
   myRequests: [],
   pendingRequests: [],
 };
@@ -511,8 +515,10 @@ function applyOnlineAuthUser(user) {
   if (previousUserId !== nextUserId) globalThis.YosoRankingV1?.invalidate();
   onlineAuthUser = user || null;
   if (previousUserId !== nextUserId) {
+    clubPathwayState.myClubsViewerId = "";
     onlineKoshienCatalogSequence++;
     onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
+    onlineKoshienSelectionBusy = "";
     invalidateOnlineKoshienScope({ clearWorkspace: true, clearIdentity: true });
     renderAuthState();
     render();
@@ -551,7 +557,10 @@ async function handleSupabaseAuthEvent(event) {
     onlineLeagueMembers = [];
     onlineLeagueAdminMessage = "";
     loadedKoshienOnlineEventId = "";
-    clubPathwayState = { ...clubPathwayState, ...clubEntryFields, message: "", searchResults: [], inviteMatch: null, myClubs: [], myRequests: [], pendingRequests: [] };
+    onlineKoshienCatalogSequence++;
+    onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
+    onlineKoshienSelectionBusy = "";
+    clubPathwayState = { ...clubPathwayState, ...clubEntryFields, message: "", searchResults: [], inviteMatch: null, myClubs: [], myClubsViewerId: "", myRequests: [], pendingRequests: [] };
     lastKoshienOnlineLoadUserId = "";
     koshienPhase2DraftView = { available: false, eventId: "", formalDraftExists: false, loadedFromDb: false, status: "not_ready" };
     koshienPhase2DraftMessage = "";
@@ -1792,6 +1801,8 @@ function saveLocalStateOnly() {
 
 function invalidateOnlineKoshienScope({ clearWorkspace = false, clearIdentity = false } = {}) {
   onlineKoshienScopeVersion++;
+  onlineKoshienSelectionRequest = null;
+  onlineKoshienSelectionBusy = "";
   pendingKoshienLoadPromise = null;
   pendingKoshienLoadScope = null;
   loadedKoshienOnlineEventId = "";
@@ -1831,7 +1842,7 @@ function invalidateOnlineKoshienScope({ clearWorkspace = false, clearIdentity = 
       onlineLeagueId = "";
       clubPathwayState = { mode: "", busy: false, message: "", messageKind: "",
         searchQuery: "", renameName: null, renameLeagueId: "", searchResults: [],
-        inviteMatch: null, myClubs: [], myRequests: [], pendingRequests: [] };
+        inviteMatch: null, myClubs: [], myClubsViewerId: "", myRequests: [], pendingRequests: [] };
     }
   }
 }
@@ -1953,6 +1964,7 @@ async function loadKoshienOnlineState({ force = false, exactEventId = "", expect
         await Promise.all([
           refreshKoshienPhase2DraftState({ renderAfter: false }),
           refreshKoshienLaterPhaseState({ renderAfter: false }),
+          refreshOnlineKoshienCatalog({ renderAfter: false }),
         ]);
         if (!requestIsCurrent() || !isOnlineKoshienScopeCurrent(appliedScope)
           || appliedScope.userId !== scope.userId || appliedScope.leagueId !== leagueId
@@ -1964,9 +1976,10 @@ async function loadKoshienOnlineState({ force = false, exactEventId = "", expect
         setConnectionMessage(`Supabaseから甲子園データを読み込みました。${snapshot.predictionsPublic ? "締切後のため他メンバーの予想も取得しています。" : "締切前のため自分の予想だけ取得しています。"}`);
       } else if (snapshot?.skipped) {
         onlineKoshienLoadState = {
-          status: snapshot.reason === "koshien event is not found" ? "empty" : "unavailable",
+          status: snapshot.reason === "koshien event is not found" && !exactEventId ? "empty" : "unavailable",
           reason: snapshot.reason || "",
         };
+        await refreshOnlineKoshienCatalog({ renderAfter: false });
         renderOnlineTournamentLoadSurfaces();
         setConnectionMessage(koshienLoadSkipMessage(snapshot.reason));
       } else {
@@ -3029,6 +3042,55 @@ function activeClubInviteUrl(club) {
   return url.toString();
 }
 
+function authorizedClubInviteUrl(club) {
+  const userId = String(currentAuthUser()?.id || "");
+  if (!isSupabaseAuthEnabled() || !userId || clubPathwayState.myClubsViewerId !== userId) return "";
+  return activeClubInviteUrl(club);
+}
+
+function canShareClubInvitation(url) {
+  if (!url || typeof navigator === "undefined" || typeof navigator.share !== "function") return false;
+  try {
+    return typeof navigator.canShare !== "function" || navigator.canShare({ url, title: "YOSO クラブ招待" });
+  } catch {
+    return false;
+  }
+}
+
+async function transferClubInvitation(action, targetLeagueId) {
+  const userId = String(currentAuthUser()?.id || "");
+  const club = activeClubRecord();
+  const leagueId = String(club?.league_id || "");
+  const url = authorizedClubInviteUrl(club);
+  const pathway = clubPathwayState;
+  if (!isSupabaseAuthEnabled() || !userId || !leagueId || leagueId !== String(targetLeagueId || "")
+    || !url || pathway.busy) return;
+  const isCurrent = () => isSupabaseAuthEnabled() && String(currentAuthUser()?.id || "") === userId
+    && clubPathwayState === pathway && String(activeClubRecord()?.league_id || "") === leagueId
+    && authorizedClubInviteUrl(activeClubRecord()) === url;
+  if (action === "share-invite") {
+    if (!canShareClubInvitation(url)) {
+      setClubPathwayMessage("この端末では共有できません。「招待リンクをコピー」をお使いください。", "error");
+      return;
+    }
+    try {
+      await navigator.share({ url, title: "YOSO クラブ招待" });
+      if (isCurrent()) setClubPathwayMessage("共有操作が終了しました。送信先で招待リンクをご確認ください。");
+    } catch (error) {
+      if (isCurrent() && error?.name !== "AbortError") {
+        setClubPathwayMessage("共有できませんでした。「招待リンクをコピー」をお使いください。", "error");
+      }
+    }
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    if (isCurrent()) setClubPathwayMessage("招待リンクをコピーしました。参加する方に送ってください。");
+  } catch {
+    if (isCurrent()) window.prompt("次の招待リンクをコピーしてください。", url);
+  }
+}
+
 function clubPathwayMessageMarkup() {
   if (!clubPathwayState.message) return "";
   return `<p class="auth-message ${clubPathwayState.messageKind === "error" ? "is-error" : ""}" role="status">${escapeHtml(clubPathwayState.message)}</p>`;
@@ -3051,7 +3113,7 @@ function clubPathwayMarkup({ compact = false } = {}) {
   const pendingRequests = clubPathwayState.myRequests.filter((request) => request.request_status === "pending");
   const canReview = Boolean(activeClub && ["owner", "co_owner", "admin"].includes(activeClub.membership_role || user?.clubRole));
   const currentRole = activeClub?.membership_role || user?.clubRole || "member";
-  const inviteUrl = activeClubInviteUrl(activeClub);
+  const inviteUrl = authorizedClubInviteUrl(activeClub);
   const buttonDisabled = canUseClub && !clubPathwayState.busy ? "" : "disabled";
   const pendingMarkup = pendingRequests.length
     ? `<div class="club-request-list">
@@ -3079,7 +3141,7 @@ function clubPathwayMarkup({ compact = false } = {}) {
     </div>`
     : "";
   const clubSummary = activeClub
-    ? `<div><h3>${escapeHtml(activeClub.league_name)}</h3><p>${escapeHtml(clubRoleLabel(currentRole))}として参加中です。</p>${["owner", "co_owner", "admin"].includes(currentRole) ? `<small class="club-invite-code">招待コード: ${escapeHtml(activeClub.invite_code || "")}</small>` : ""}</div>`
+    ? `<div><h3>${escapeHtml(activeClub.league_name)}</h3><p>${escapeHtml(clubRoleLabel(currentRole))}として参加中です。</p>${inviteUrl ? `<small class="club-invite-code">招待コード: ${escapeHtml(activeClub.invite_code || "")}</small>` : ""}</div>`
     : `<div><h3>クラブ</h3><p>現在はどのクラブにも所属していません。</p></div>`;
   const clubSwitcherMarkup = clubPathwayState.myClubs.length > 1
     ? `<div class="club-switcher" aria-label="所属クラブの切り替え">
@@ -3142,7 +3204,8 @@ function clubPathwayMarkup({ compact = false } = {}) {
     <div class="club-pathway-summary">
       ${clubSummary}
       <div class="club-pathway-actions">
-        ${inviteUrl ? `<button class="ghost-button small-button" type="button" data-club-action="copy-invite" ${buttonDisabled}>招待リンクをコピー</button>` : ""}
+        ${canShareClubInvitation(inviteUrl) ? `<button class="primary-button small-button" type="button" data-club-action="share-invite" data-club-league-id="${escapeAttr(activeClub.league_id)}" ${buttonDisabled}>招待リンクを共有</button>` : ""}
+        ${inviteUrl ? `<button class="ghost-button small-button" type="button" data-club-action="copy-invite" data-club-league-id="${escapeAttr(activeClub.league_id)}" ${buttonDisabled}>招待リンクをコピー</button>` : ""}
         <button class="ghost-button small-button" type="button" data-club-action="show-create" ${buttonDisabled}>クラブを作る</button>
         <button class="ghost-button small-button" type="button" data-club-action="show-join" ${buttonDisabled}>クラブに参加する</button>
       </div>
@@ -3202,8 +3265,10 @@ function saveActiveClub(club) {
 
 async function refreshClubPathwayData({ renderAfter = true } = {}) {
   globalThis.YosoRankingV1?.invalidate();
-  if (!isSupabaseAuthEnabled() || !currentAuthUser()) {
+  const userId = String(currentAuthUser()?.id || "");
+  if (!isSupabaseAuthEnabled() || !userId) {
     clubPathwayState.myClubs = [];
+    clubPathwayState.myClubsViewerId = "";
     clubPathwayState.myRequests = [];
     clubPathwayState.pendingRequests = [];
     if (renderAfter) renderClubPathways();
@@ -3219,11 +3284,12 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
     const league = window.YosoDataService?.league;
     if (typeof league?.listMyClubs !== "function") throw new Error("所属クラブを確認できませんでした。");
     const clubs = await league.listMyClubs();
-    if (!requestCurrent()) return;
+    if (!requestCurrent()) return false;
     if (!Array.isArray(clubs) || clubs.some(club => !club?.league_id)) {
       throw new Error("所属クラブの取得結果を確認できませんでした。");
     }
     clubPathwayState.myClubs = clubs;
+    clubPathwayState.myClubsViewerId = userId;
     const selected = activeClubRecord();
     const requestedClub = selected || clubs[0];
     if (requestedClub?.league_id && (!selected || !scope.configLeagueId || !scope.leagueId)) {
@@ -3261,7 +3327,7 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
         ? league?.listPendingJoinRequests?.({ leagueId: activeClub.league_id }) || []
         : [],
     ]);
-    if (!requestCurrent()) return;
+    if (!requestCurrent()) return false;
     clubPathwayState.myRequests = requests;
     clubPathwayState.pendingRequests = pending;
     if (activeClub) {
@@ -3269,7 +3335,7 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
       if (restored) render();
     }
   } catch (error) {
-    if (!requestCurrent()) return;
+    if (!requestCurrent()) return false;
     clubPathwayState.message = error?.message || "クラブ情報を取得できませんでした。";
     clubPathwayState.messageKind = "error";
     if (renderAfter) renderClubPathways();
@@ -3313,6 +3379,7 @@ async function refreshPendingClubMembershipOnResume() {
       if (!Array.isArray(clubs) || clubs.some((club) => !club?.league_id) || !Array.isArray(requests)) return false;
 
       pathway.myClubs = clubs;
+      pathway.myClubsViewerId = userId;
       pathway.myRequests = requests;
       const requestedClub = activeClubRecord() || clubs[0];
       if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
@@ -3360,15 +3427,8 @@ async function handleClubPathwayAction(button) {
     renderClubPathways();
     return;
   }
-  if (action === "copy-invite") {
-    const inviteUrl = activeClubInviteUrl(activeClubRecord());
-    if (!inviteUrl) return;
-    try {
-      await navigator.clipboard.writeText(inviteUrl);
-      setClubPathwayMessage("招待リンクをコピーしました。参加する方に送ってください。");
-    } catch {
-      window.prompt("次の招待リンクをコピーしてください。", inviteUrl);
-    }
+  if (action === "copy-invite" || action === "share-invite") {
+    await transferClubInvitation(action, button.dataset.clubLeagueId);
     return;
   }
   if (!isSupabaseAuthEnabled() || !currentAuthUser()) {
@@ -3510,6 +3570,167 @@ async function handleClubPathwayAction(button) {
   }
 }
 
+function onlineKoshienCatalogScope() {
+  const userId = String(currentAuthUser()?.id || "");
+  const leagueId = String(onlineLeagueId || "");
+  if (!isSupabaseAuthEnabled() || !userId || !leagueId
+    || !window.YosoDataService?.shouldAutoSaveKoshien?.()) return "";
+  return JSON.stringify([userId, leagueId]);
+}
+
+async function refreshOnlineKoshienCatalog({ renderAfter = true } = {}) {
+  const scope = onlineKoshienCatalogScope();
+  const request = ++onlineKoshienCatalogSequence;
+  if (!scope || typeof window.YosoDataService?.koshien?.listEvents !== "function") {
+    onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
+    if (renderAfter) renderDashboard();
+    return null;
+  }
+  const [userId, leagueId] = JSON.parse(scope);
+  onlineKoshienCatalog = {
+    scope,
+    rows: onlineKoshienCatalog.scope === scope ? onlineKoshienCatalog.rows : [],
+    busy: true,
+    error: "",
+    truncated: false,
+  };
+  if (renderAfter) renderDashboard();
+  try {
+    const result = await window.YosoDataService.koshien.listEvents({ leagueId });
+    if (request !== onlineKoshienCatalogSequence || onlineKoshienCatalogScope() !== scope) return null;
+    if (result?.leagueId !== leagueId || result?.userId !== userId || !Array.isArray(result.events)
+      || result.events.some((row) => String(row.league_id) !== leagueId || row.preset_type !== "koshien")) {
+      throw new Error("大会一覧の所属先を確認できませんでした。");
+    }
+    onlineKoshienCatalog = {
+      scope,
+      rows: result.events,
+      busy: false,
+      error: "",
+      truncated: Boolean(result.truncated),
+    };
+    if (renderAfter) renderDashboard();
+    return result;
+  } catch (error) {
+    if (request !== onlineKoshienCatalogSequence || onlineKoshienCatalogScope() !== scope) return null;
+    onlineKoshienCatalog = {
+      scope,
+      rows: [],
+      busy: false,
+      error: error?.message || "大会一覧を取得できませんでした。",
+      truncated: false,
+    };
+    if (renderAfter) renderDashboard();
+    return null;
+  }
+}
+
+function onlineKoshienCatalogView() {
+  const scope = onlineKoshienCatalogScope();
+  if (!scope || onlineKoshienCatalog.scope !== scope) {
+    return { rows: [], busy: true, error: "", truncated: false };
+  }
+  return onlineKoshienCatalog;
+}
+
+function onlineKoshienStatusLabel(status) {
+  if (status === "draft") return "準備中";
+  if (status === "open") return "予想受付中";
+  if (status === "resultWait") return "結果待ち";
+  if (status === "finalized") return "結果確定";
+  return "アーカイブ";
+}
+
+function onlineKoshienCatalogCardMarkup(row) {
+  const selected = String(row.id) === String(loadedKoshienOnlineEventId)
+    && String(row.id) === String(state.activeEventId);
+  const busy = onlineKoshienSelectionBusy === String(row.id);
+  return `
+    <article class="tournament-card" data-online-catalog-event="${escapeAttr(row.id)}">
+      <div class="tournament-main">
+        <span class="sport-icon" aria-hidden="true">⚾</span>
+        <div>
+          <span class="match-kicker">野球 / ${escapeHtml(onlineKoshienStatusLabel(row.status))}</span>
+          <strong>${escapeHtml(row.name || "甲子園大会")}</strong>
+          <small>${row.prediction_deadline ? `締切 ${escapeHtml(formatDeadline(row.prediction_deadline))}` : "締切未設定"}</small>
+        </div>
+      </div>
+      <div class="tournament-actions">
+        <button class="${selected ? "ghost-button" : "primary-button"} small-button" type="button" data-online-catalog-select="${escapeAttr(row.id)}" ${busy ? "disabled" : ""}>${busy ? "読込中…" : selected ? "再読込" : "この大会を開く"}</button>
+      </div>
+    </article>`;
+}
+
+function onlineKoshienCatalogMarkup() {
+  const view = onlineKoshienCatalogView();
+  const rows = view.rows.filter((row) => row.status !== "archive");
+  const notices = [
+    view.busy ? '<p class="field-note" role="status">クラブの大会一覧を更新しています…</p>' : "",
+    view.error ? `<p class="auth-message is-error" role="status">${escapeHtml(view.error)}</p>` : "",
+    view.truncated ? '<p class="field-note">最新100件を表示しています。</p>' : "",
+  ].join("");
+  if (!rows.length) {
+    if (view.busy) return `${notices}${onlineTournamentLoadMarkup({
+      status: "loading", reason: "", clubName: activeClubRecord()?.league_name || state.leagueName,
+    })}`;
+    if (view.error) {
+      const active = String(state.event?.id || "") === String(loadedKoshienOnlineEventId || "")
+        && baseTemplateId(state.event?.templateId) === "koshien"
+        ? onlineKoshienCatalogCardMarkup({
+          id: state.event.id,
+          name: state.event.name,
+          status: state.event.status,
+          prediction_deadline: state.event.deadline,
+        })
+        : "";
+      return `${notices}${active}<button class="ghost-button small-button" type="button" data-online-catalog-refresh>大会一覧を再確認</button>`;
+    }
+    return onlineTournamentLoadMarkup({
+      status: "empty", reason: "koshien event is not found", clubName: activeClubRecord()?.league_name || state.leagueName,
+    });
+  }
+  return `${notices}${rows.map(onlineKoshienCatalogCardMarkup).join("")}`;
+}
+
+async function selectOnlineKoshienCatalogEvent(eventId) {
+  const id = String(eventId || "").trim();
+  const scope = onlineKoshienCatalogScope();
+  const row = scope && onlineKoshienCatalog.scope === scope
+    ? onlineKoshienCatalog.rows.find((item) => String(item.id) === id)
+    : null;
+  if (!id || !row || pendingKoshienLoadPromise || onlineKoshienSelectionBusy) return false;
+  const request = { id, scope };
+  const requestIsCurrent = () => onlineKoshienSelectionRequest === request
+    && onlineKoshienCatalogScope() === scope;
+  onlineKoshienSelectionRequest = request;
+  onlineKoshienSelectionBusy = id;
+  renderDashboard();
+  try {
+    const snapshot = await loadKoshienOnlineState({
+      force: true,
+      exactEventId: id,
+      expectedLeagueId: String(onlineLeagueId || ""),
+    });
+    if (!requestIsCurrent()) return false;
+    if (!snapshot?.ok || String(snapshot.event?.id || "") !== id
+      || String(state.activeEventId || "") !== id) {
+      throw new Error("選択した大会を読み込めませんでした。大会一覧を更新してください。");
+    }
+    return true;
+  } catch (error) {
+    if (!requestIsCurrent()) return false;
+    window.alert(error?.message || "大会を読み込めませんでした。");
+    await refreshOnlineKoshienCatalog({ renderAfter: false });
+    return false;
+  } finally {
+    if (onlineKoshienSelectionRequest === request) {
+      onlineKoshienSelectionRequest = null;
+      onlineKoshienSelectionBusy = "";
+      if (onlineKoshienCatalogScope() === scope) renderDashboard();
+    }
+  }
+}
+
 function onlineTournamentLoadView() {
   if (!isSupabaseAuthEnabled() || !currentAuthUser()) return null;
   if (typeof scopedLocalWorkspaceReady === "function" && scopedLocalWorkspaceReady()
@@ -3590,22 +3811,37 @@ function renderDashboard() {
   }
   const scores = calculateScores();
   const myScore = scores.find((row) => row.name === participant)?.score || 0;
-  const openEvents = eventsByStatus("open");
+  const onlineCatalogMode = Boolean(onlineLoadView?.status === "ready");
+  const catalogView = onlineCatalogMode ? onlineKoshienCatalogView() : null;
+  const catalogRows = catalogView?.rows.filter((row) => row.status !== "archive") || [];
+  const activeOnlineEvent = onlineCatalogMode && String(state.event?.id || "") === String(loadedKoshienOnlineEventId)
+    ? state.event
+    : null;
+  const openEvents = onlineCatalogMode
+    ? (activeOnlineEvent?.status === "open" ? [activeOnlineEvent] : [])
+    : eventsByStatus("open");
   const missingTournamentCount = openEvents.filter((event) => missingPredictionCountForEvent(event, participant) > 0).length;
   const approvalRequired = requiredApprovalCount();
 
   if (els.homeClubLine) els.homeClubLine.textContent = `${state.leagueName} / ${state.participants.length}人参加中`;
   if (els.homeParticipantName) els.homeParticipantName.textContent = participant;
-  if (els.homeOpenCount) els.homeOpenCount.textContent = openEvents.length;
+  if (els.homeOpenCount) els.homeOpenCount.textContent = onlineCatalogMode
+    ? catalogRows.filter((row) => row.status === "open").length
+    : openEvents.length;
   if (els.homeMissingTournamentCount) els.homeMissingTournamentCount.textContent = missingTournamentCount;
   if (els.homeMonthScore) els.homeMonthScore.textContent = formatScore(myScore);
   if (els.homeTotalScore) els.homeTotalScore.textContent = formatScore(myScore);
   if (els.approvalRuleText) els.approvalRuleText.textContent = `結果確定には${approvalRequired}人の承認が必要`;
   if (els.homeReadinessPanel) els.homeReadinessPanel.hidden = false;
+  if (els.homeTournamentHeading) els.homeTournamentHeading.textContent = onlineCatalogMode ? "クラブの大会" : "受付中の大会";
   renderHomeReadinessPanel({ participant, missingTournamentCount, openEvents });
   renderApprovalPolicy();
 
   if (!els.homeTournamentCards) return;
+  if (onlineCatalogMode) {
+    els.homeTournamentCards.innerHTML = onlineKoshienCatalogMarkup();
+    return;
+  }
   els.homeTournamentCards.innerHTML = openEvents.length
     ? openEvents.map((event) => {
       const missingCount = missingPredictionCountForEvent(event, participant);
@@ -9071,6 +9307,15 @@ async function archiveOnlineKoshienEvent(item, requestedStatus) {
 }
 
 document.addEventListener("click", async (event) => {
+  const onlineCatalogSelect = event.target.closest("[data-online-catalog-select]");
+  if (onlineCatalogSelect) {
+    await selectOnlineKoshienCatalogEvent(onlineCatalogSelect.dataset.onlineCatalogSelect);
+    return;
+  }
+  if (event.target.closest("[data-online-catalog-refresh]")) {
+    await refreshOnlineKoshienCatalog();
+    return;
+  }
   const onlineTournamentRetry = event.target.closest("[data-online-tournament-retry]");
   if (onlineTournamentRetry) {
     onlineTournamentRetry.disabled = true;

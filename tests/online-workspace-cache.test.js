@@ -148,8 +148,8 @@ function installClubFunctions(h) {
  const c=h.ctx;
  c.activeClubRecord=()=>c.clubPathwayState.myClubs.find(x=>x.league_id===c.onlineLeagueId)||null;
  c.renderClubPathways=()=>{};
- c.refreshOnlineKoshienCatalog=async()=>{};
  vm.runInContext(extract("function captureOnlineKoshienScope()","\nasync function saveKoshienOnlineNow")+extract("async function refreshClubPathwayData(","\nfunction renderDashboard"),c);
+ c.refreshOnlineKoshienCatalog=async()=>{};
  return c;
 }
 test("confirmed membership loss clears old workspace before failing secondary requests",async()=>{

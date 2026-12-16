@@ -53,6 +53,7 @@ function createSyncHarness({ loadedEventId = "", loadSnapshot, refreshError = nu
       context.persist();
     },
     renderOnlineTournamentLoadSurfaces() {},
+    refreshOnlineKoshienCatalog: async () => null,
     setConnectionMessage() {},
     koshienLoadSkipMessage: (reason) => reason,
     state: {

@@ -67,6 +67,7 @@ function harness({ listMyClubs, listMyJoinRequests, activeLeagueId = "stale-club
     loadKoshienOnlineState: async () => { onlineLoads += 1; },
   };
   vm.runInNewContext(`${clubFunctions}\nthis.handleClubPathwayAction = handleClubPathwayAction;`, context);
+  context.refreshOnlineKoshienCatalog = async () => {};
   return {
     context,
     savedConfigs,
