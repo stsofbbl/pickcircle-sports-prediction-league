@@ -342,6 +342,7 @@ let clubPathwayState = {
   searchResults: [],
   inviteMatch: null,
   myClubs: [],
+  myClubsViewerId: "",
   myRequests: [],
   pendingRequests: [],
 };
@@ -483,6 +484,7 @@ function applyOnlineAuthUser(user) {
   const nextUserId = String(user?.id || "");
   onlineAuthUser = user || null;
   if (previousUserId !== nextUserId) {
+    clubPathwayState.myClubsViewerId = "";
     loadedKoshienOnlineEventId = "";
     lastKoshienOnlineLoadUserId = "";
   }
@@ -519,7 +521,7 @@ async function handleSupabaseAuthEvent(event) {
     onlineLeagueMembers = [];
     onlineLeagueAdminMessage = "";
     loadedKoshienOnlineEventId = "";
-    clubPathwayState = { ...clubPathwayState, ...clubEntryFields, message: "", searchResults: [], inviteMatch: null, myClubs: [], myRequests: [], pendingRequests: [] };
+    clubPathwayState = { ...clubPathwayState, ...clubEntryFields, message: "", searchResults: [], inviteMatch: null, myClubs: [], myClubsViewerId: "", myRequests: [], pendingRequests: [] };
     lastKoshienOnlineLoadUserId = "";
     koshienPhase2DraftView = { available: false, eventId: "", formalDraftExists: false, loadedFromDb: false, status: "not_ready" };
     koshienPhase2DraftMessage = "";
@@ -2727,6 +2729,55 @@ function activeClubInviteUrl(club) {
   return url.toString();
 }
 
+function authorizedClubInviteUrl(club) {
+  const userId = String(currentAuthUser()?.id || "");
+  if (!isSupabaseAuthEnabled() || !userId || clubPathwayState.myClubsViewerId !== userId) return "";
+  return activeClubInviteUrl(club);
+}
+
+function canShareClubInvitation(url) {
+  if (!url || typeof navigator === "undefined" || typeof navigator.share !== "function") return false;
+  try {
+    return typeof navigator.canShare !== "function" || navigator.canShare({ url, title: "YOSO クラブ招待" });
+  } catch {
+    return false;
+  }
+}
+
+async function transferClubInvitation(action, targetLeagueId) {
+  const userId = String(currentAuthUser()?.id || "");
+  const club = activeClubRecord();
+  const leagueId = String(club?.league_id || "");
+  const url = authorizedClubInviteUrl(club);
+  const pathway = clubPathwayState;
+  if (!isSupabaseAuthEnabled() || !userId || !leagueId || leagueId !== String(targetLeagueId || "")
+    || !url || pathway.busy) return;
+  const isCurrent = () => isSupabaseAuthEnabled() && String(currentAuthUser()?.id || "") === userId
+    && clubPathwayState === pathway && String(activeClubRecord()?.league_id || "") === leagueId
+    && authorizedClubInviteUrl(activeClubRecord()) === url;
+  if (action === "share-invite") {
+    if (!canShareClubInvitation(url)) {
+      setClubPathwayMessage("この端末では共有できません。「招待リンクをコピー」をお使いください。", "error");
+      return;
+    }
+    try {
+      await navigator.share({ url, title: "YOSO クラブ招待" });
+      if (isCurrent()) setClubPathwayMessage("共有操作が終了しました。送信先で招待リンクをご確認ください。");
+    } catch (error) {
+      if (isCurrent() && error?.name !== "AbortError") {
+        setClubPathwayMessage("共有できませんでした。「招待リンクをコピー」をお使いください。", "error");
+      }
+    }
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(url);
+    if (isCurrent()) setClubPathwayMessage("招待リンクをコピーしました。参加する方に送ってください。");
+  } catch {
+    if (isCurrent()) window.prompt("次の招待リンクをコピーしてください。", url);
+  }
+}
+
 function clubPathwayMessageMarkup() {
   if (!clubPathwayState.message) return "";
   return `<p class="auth-message ${clubPathwayState.messageKind === "error" ? "is-error" : ""}" role="status">${escapeHtml(clubPathwayState.message)}</p>`;
@@ -2749,7 +2800,7 @@ function clubPathwayMarkup({ compact = false } = {}) {
   const pendingRequests = clubPathwayState.myRequests.filter((request) => request.request_status === "pending");
   const canReview = Boolean(activeClub && ["owner", "co_owner", "admin"].includes(activeClub.membership_role || user?.clubRole));
   const currentRole = activeClub?.membership_role || user?.clubRole || "member";
-  const inviteUrl = activeClubInviteUrl(activeClub);
+  const inviteUrl = authorizedClubInviteUrl(activeClub);
   const buttonDisabled = canUseClub && !clubPathwayState.busy ? "" : "disabled";
   const pendingMarkup = pendingRequests.length
     ? `<div class="club-request-list">
@@ -2777,7 +2828,7 @@ function clubPathwayMarkup({ compact = false } = {}) {
     </div>`
     : "";
   const clubSummary = activeClub
-    ? `<div><h3>${escapeHtml(activeClub.league_name)}</h3><p>${escapeHtml(clubRoleLabel(currentRole))}として参加中です。</p>${["owner", "co_owner", "admin"].includes(currentRole) ? `<small class="club-invite-code">招待コード: ${escapeHtml(activeClub.invite_code || "")}</small>` : ""}</div>`
+    ? `<div><h3>${escapeHtml(activeClub.league_name)}</h3><p>${escapeHtml(clubRoleLabel(currentRole))}として参加中です。</p>${inviteUrl ? `<small class="club-invite-code">招待コード: ${escapeHtml(activeClub.invite_code || "")}</small>` : ""}</div>`
     : `<div><h3>クラブ</h3><p>現在はどのクラブにも所属していません。</p></div>`;
   const clubSwitcherMarkup = clubPathwayState.myClubs.length > 1
     ? `<div class="club-switcher" aria-label="所属クラブの切り替え">
@@ -2840,7 +2891,8 @@ function clubPathwayMarkup({ compact = false } = {}) {
     <div class="club-pathway-summary">
       ${clubSummary}
       <div class="club-pathway-actions">
-        ${inviteUrl ? `<button class="ghost-button small-button" type="button" data-club-action="copy-invite" ${buttonDisabled}>招待リンクをコピー</button>` : ""}
+        ${canShareClubInvitation(inviteUrl) ? `<button class="primary-button small-button" type="button" data-club-action="share-invite" data-club-league-id="${escapeAttr(activeClub.league_id)}" ${buttonDisabled}>招待リンクを共有</button>` : ""}
+        ${inviteUrl ? `<button class="ghost-button small-button" type="button" data-club-action="copy-invite" data-club-league-id="${escapeAttr(activeClub.league_id)}" ${buttonDisabled}>招待リンクをコピー</button>` : ""}
         <button class="ghost-button small-button" type="button" data-club-action="show-create" ${buttonDisabled}>クラブを作る</button>
         <button class="ghost-button small-button" type="button" data-club-action="show-join" ${buttonDisabled}>クラブに参加する</button>
       </div>
@@ -2893,17 +2945,23 @@ function saveActiveClub(club) {
 }
 
 async function refreshClubPathwayData({ renderAfter = true } = {}) {
-  if (!isSupabaseAuthEnabled() || !currentAuthUser()) {
+  const userId = String(currentAuthUser()?.id || "");
+  if (!isSupabaseAuthEnabled() || !userId) {
     clubPathwayState.myClubs = [];
+    clubPathwayState.myClubsViewerId = "";
     clubPathwayState.myRequests = [];
     clubPathwayState.pendingRequests = [];
     if (renderAfter) renderClubPathways();
     return false;
   }
+  const pathway = clubPathwayState;
+  const refreshCurrent = () => clubPathwayState === pathway && String(currentAuthUser()?.id || "") === userId;
   try {
     const league = window.YosoDataService?.league;
     const clubs = await league?.listMyClubs?.() || [];
-    clubPathwayState.myClubs = clubs;
+    if (!refreshCurrent()) return false;
+    pathway.myClubs = clubs;
+    pathway.myClubsViewerId = userId;
     const requestedClub = activeClubRecord() || clubs[0];
     if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
     const activeClub = activeClubRecord();
@@ -2913,9 +2971,11 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
         ? league?.listPendingJoinRequests?.({ leagueId: activeClub.league_id }) || []
         : [],
     ]);
-    clubPathwayState.myRequests = requests;
-    clubPathwayState.pendingRequests = pending;
+    if (!refreshCurrent()) return false;
+    pathway.myRequests = requests;
+    pathway.pendingRequests = pending;
   } catch (error) {
+    if (!refreshCurrent()) return false;
     clubPathwayState.message = error?.message || "クラブ情報を取得できませんでした。";
     clubPathwayState.messageKind = "error";
     if (renderAfter) renderClubPathways();
@@ -2958,6 +3018,7 @@ async function refreshPendingClubMembershipOnResume() {
       if (!Array.isArray(clubs) || clubs.some((club) => !club?.league_id) || !Array.isArray(requests)) return false;
 
       pathway.myClubs = clubs;
+      pathway.myClubsViewerId = userId;
       pathway.myRequests = requests;
       const requestedClub = activeClubRecord() || clubs[0];
       if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
@@ -3004,15 +3065,8 @@ async function handleClubPathwayAction(button) {
     renderClubPathways();
     return;
   }
-  if (action === "copy-invite") {
-    const inviteUrl = activeClubInviteUrl(activeClubRecord());
-    if (!inviteUrl) return;
-    try {
-      await navigator.clipboard.writeText(inviteUrl);
-      setClubPathwayMessage("招待リンクをコピーしました。参加する方に送ってください。");
-    } catch {
-      window.prompt("次の招待リンクをコピーしてください。", inviteUrl);
-    }
+  if (action === "copy-invite" || action === "share-invite") {
+    await transferClubInvitation(action, button.dataset.clubLeagueId);
     return;
   }
   if (!isSupabaseAuthEnabled() || !currentAuthUser()) {
