@@ -40,6 +40,11 @@ window.YOSO_SUPABASE_CONFIG={url:location.origin,anonKey:${JSON.stringify(anon)}
 `;
 const harness=`
 let onlineAuthUser=null,onlineLeagueId=${JSON.stringify(club)},authRecoveryMode=false,lastRenderedPageId="",loadedKoshienOnlineEventId="",lastKoshienOnlineLoadUserId="";
+let onlineKoshienCatalogSequence=0,onlineKoshienCatalog={scope:"",rows:[],busy:false,error:"",truncated:false},onlineKoshienSelectionBusy="";
+let clubPathwayState={myClubsViewerId:""};
+function invalidateOnlineKoshienScope(){loadedKoshienOnlineEventId="";lastKoshienOnlineLoadUserId="";}
+function renderAuthState(){}
+function render(){}
 let pageId="active";
 const els={pages:[],navLinks:[]};
 const currentAuthUser=()=>onlineAuthUser,currentPageId=()=>pageId;
