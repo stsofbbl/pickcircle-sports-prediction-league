@@ -12,7 +12,9 @@ function harness(){
   currentAuthUser:()=>user,currentPageId:()=>page,els:{pages:[],navLinks:[]},requestAnimationFrame:()=>{},
   YosoRankingV1:{enabled:false,sync:s=>calls.push(s),invalidate:()=>calls.push("invalidate")},
   lastRenderedPageId:"",onlineLeagueId:"club-a",authRecoveryMode:false,onlineAuthUser:user,
-  loadedKoshienOnlineEventId:"old",lastKoshienOnlineLoadUserId:"old"});
+  clubPathwayState:{myClubsViewerId:"actor"},loadedKoshienOnlineEventId:"old",lastKoshienOnlineLoadUserId:"old",
+  onlineKoshienCatalogSequence:0,onlineKoshienCatalog:{scope:"old",rows:[{}],busy:false,error:"",truncated:false},
+  onlineKoshienSelectionBusy:"old"});
  vm.runInContext(extract("function rankingV1HostContext()","function applyTheme(")+extract("function applyOnlineAuthUser(","async function bootstrapSupabaseAuth("),ctx);
  return {ctx,calls,run:s=>vm.runInContext(s,ctx),select:s=>selected=s,page:p=>page=p,user:u=>user=u};
 }
@@ -35,4 +37,6 @@ test("real auth identity change invalidates ranking before changing user",()=>{
  assert.deepEqual(h.calls,["invalidate"]);
  assert.equal(h.ctx.onlineAuthUser.id,"other");
  assert.equal(h.ctx.loadedKoshienOnlineEventId,"");
+ assert.equal(h.ctx.clubPathwayState.myClubsViewerId,"");
+ assert.equal(h.ctx.onlineKoshienCatalog.scope,"");
 });
