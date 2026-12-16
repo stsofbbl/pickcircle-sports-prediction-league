@@ -23,6 +23,7 @@ function createSupabaseMock({
   resultPayload = null,
   matchRows = null,
   revisionSequence = null,
+  eventRows = null,
 } = {}) {
   const calls = [];
   const queries = [];
@@ -142,7 +143,7 @@ function createSupabaseMock({
       }
       if (this.table === "events" && this.operation === "select" && this.expectsList) {
         return {
-          data: [{
+          data: eventRows || [{
             id: "event-id",
             league_id: "league-id",
             name: "YOSO 夏の甲子園2026",
@@ -819,6 +820,44 @@ test("loadSnapshot uses the currently selected event id", async () => {
   assert.equal(snapshot.event.id, "selected-event-id");
   const eventQuery = supabase.queries.find((call) => call.table === "events" && call.operation === "select");
   assert.equal(eventQuery?.filters?.id, "selected-event-id");
+});
+
+test("listEvents returns only validated summaries for the selected member club", async () => {
+  const eventRows = [
+    {
+      id: "event-open", league_id: "league-id", name: "夏の甲子園", preset_type: "koshien",
+      status: "open", season: 2027, prediction_deadline: "2027-08-01T00:00:00Z",
+      archived_at: null, created_at: "2027-01-01T00:00:00Z",
+    },
+    {
+      id: "event-final", league_id: "league-id", name: "春の甲子園", preset_type: "koshien",
+      status: "finalized", season: 2026, prediction_deadline: "2026-03-01T00:00:00Z",
+      archived_at: null, created_at: "2026-01-01T00:00:00Z",
+    },
+  ];
+  const supabase = createSupabaseMock({ eventRows });
+  const service = loadDataService(supabase.client);
+
+  const result = await service.koshien.listEvents({ leagueId: "league-id" });
+
+  assert.equal(result.leagueId, "league-id");
+  assert.equal(result.userId, "user-id");
+  assert.deepEqual(JSON.parse(JSON.stringify(result.events)), eventRows);
+  const eventQuery = supabase.queries.find((query) => query.table === "events" && query.expectsList !== false);
+  assert.equal(eventQuery?.filters?.league_id, "league-id");
+  assert.equal(eventQuery?.filters?.preset_type, "koshien");
+});
+
+test("strict event load never falls back to another tournament", async () => {
+  const supabase = createSupabaseMock({ missingEventId: "missing-event" });
+  const service = loadDataService(supabase.client);
+
+  const snapshot = await service.koshien.loadSnapshot({ eventId: "missing-event", strictEventId: true });
+
+  assert.equal(snapshot.skipped, true);
+  assert.equal(snapshot.reason, "koshien event is not found");
+  const eventQueries = supabase.queries.filter((query) => query.table === "events" && query.operation === "select");
+  assert.equal(eventQueries.filter((query) => !query.filters.id).length, 0);
 });
 
 test("loadSnapshot projects canonical public matches into the result editor payload", async () => {
