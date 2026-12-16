@@ -1201,7 +1201,42 @@
     return Date.now() >= Date.parse(event.prediction_deadline);
   }
 
-  async function loadKoshienSnapshot({ eventId } = {}) {
+  async function listKoshienEvents({ leagueId } = {}) {
+    const requestedLeagueId = String(leagueId || "").trim();
+    if (!requestedLeagueId || !shouldAutoSaveKoshien()) throw new Error("オンラインクラブを選択してください。");
+    const supabase = await supabaseClient();
+    const user = await window.YosoSupabase?.sessionUser?.();
+    if (!supabase || !user?.id) throw new Error("オンラインログインが必要です。");
+    const league = await ensureLeagueMembership();
+    const membership = await getCurrentMembership(user.id);
+    if (String(league?.id || "") !== requestedLeagueId
+      || String(membership?.league_id || "") !== requestedLeagueId) {
+      throw new Error("選択中のクラブへの参加を確認できませんでした。");
+    }
+    const { data, error } = await supabase
+      .from("events")
+      .select("id, league_id, name, preset_type, status, season, prediction_deadline, archived_at, created_at")
+      .eq("league_id", requestedLeagueId)
+      .eq("preset_type", "koshien")
+      .order("created_at", { ascending: false })
+      .order("id", { ascending: false })
+      .limit(101);
+    if (error) throw koshienSaveError("event_list", error, "大会一覧を取得できませんでした。");
+    if (!Array.isArray(data) || data.some((row) => !row?.id
+      || String(row.league_id) !== requestedLeagueId
+      || row.preset_type !== "koshien"
+      || !["draft", "open", "resultWait", "finalized", "archive"].includes(row.status))) {
+      throw new Error("大会一覧の取得結果を確認できませんでした。");
+    }
+    return {
+      leagueId: requestedLeagueId,
+      userId: String(user.id),
+      events: data.slice(0, 100),
+      truncated: data.length > 100,
+    };
+  }
+
+  async function loadKoshienSnapshot({ eventId, strictEventId = false } = {}) {
     if (!shouldAutoSaveKoshien()) return { skipped: true, reason: "autoSaveKoshien is disabled" };
 
     const supabase = await supabaseClient();
@@ -1222,7 +1257,7 @@
     let eventResponse = selectedEventId
       ? await eventQuery().eq("id", selectedEventId).maybeSingle()
       : await eventQuery().order("updated_at", { ascending: false }).limit(1);
-    if (selectedEventId && !eventResponse.error && !eventResponse.data) {
+    if (selectedEventId && !strictEventId && !eventResponse.error && !eventResponse.data) {
       eventResponse = await eventQuery().order("updated_at", { ascending: false }).limit(1);
     }
     const events = Array.isArray(eventResponse.data)
@@ -1231,7 +1266,9 @@
     const eventError = eventResponse.error;
     if (eventError) throw eventError;
     const event = events?.[0];
-    if (!event) return { skipped: true, reason: "koshien event is not found", league, membership };
+    if (!event || (strictEventId && String(event.id) !== selectedEventId)) {
+      return { skipped: true, reason: "koshien event is not found", league, membership };
+    }
 
     const readResultRevision = async () => {
       const { data, error } = await supabase.rpc("koshien_admin_result_revision", {
@@ -1413,6 +1450,7 @@
     koshien: {
       saveSnapshot: saveKoshienSnapshot,
       loadSnapshot: loadKoshienSnapshot,
+      listEvents: listKoshienEvents,
       replaceRepresentatives: replaceKoshienRepresentatives,
       updateStartRounds: updateKoshienStartRounds,
       registerOfficialFirstRoundMatches,
