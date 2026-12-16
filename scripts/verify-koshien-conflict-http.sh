@@ -27,7 +27,7 @@ fingerprint() {
  sudo -u postgres psql -X -qAt -v ON_ERROR_STOP=1 -d "$db" -c "SELECT md5(jsonb_build_array((SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM public.events x),(SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM public.phase2_drafts x),(SELECT jsonb_agg(to_jsonb(x) ORDER BY id) FROM public.koshien_later_rounds x),(SELECT count(*) FROM public.phase2_draft_picks),(SELECT count(*) FROM public.final_score_predictions),(SELECT count(*) FROM public.revenge_picks),(SELECT count(*) FROM public.zombie_predictions),(SELECT count(*) FROM public.koshien_later_prediction_requests))::text)"
 }
 before="$(fingerprint)"
-docker pull postgrest/postgrest:v12.2.3
+scripts/docker-pull-with-retry.sh postgrest/postgrest:v12.2.3
 postgrest_image="$(docker image inspect --format '{{index .RepoDigests 0}}' postgrest/postgrest:v12.2.3)"
 echo "PostgREST resolved image: $postgrest_image"
 case "${postgrest_image#docker.io/}" in

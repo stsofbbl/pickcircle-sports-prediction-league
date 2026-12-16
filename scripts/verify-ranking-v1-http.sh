@@ -47,6 +47,8 @@ before="$(fingerprint)"
 # Auth uses a separate disposable database; fixture identities are mirrored
 # after real signup. This avoids pretending the synthetic auth.users table
 # is the full GoTrue schema.
+gotrue_image="supabase/gotrue:v2.189.0@sha256:385184459f57569c54c25209f51f3b2be99ddd7c4ce9e3555b5d3eea8447b7cf"
+scripts/docker-pull-with-retry.sh "$gotrue_image"
 docker run --detach --rm --name "$auth_container" --network host \
   -e GOTRUE_API_HOST=127.0.0.1 -e GOTRUE_API_PORT=39118 \
   -e API_EXTERNAL_URL="$YOSO_RANKING_AUTH_URL" -e GOTRUE_SITE_URL="$YOSO_RANKING_AUTH_URL" \
@@ -58,10 +60,10 @@ docker run --detach --rm --name "$auth_container" --network host \
   -e GOTRUE_JWT_EXP=3600 -e GOTRUE_DISABLE_SIGNUP=false \
   -e GOTRUE_EXTERNAL_EMAIL_ENABLED=true -e GOTRUE_MAILER_AUTOCONFIRM=true \
   -e GOTRUE_EXTERNAL_PHONE_ENABLED=false -e GOTRUE_EXTERNAL_ANONYMOUS_USERS_ENABLED=false \
-  supabase/gotrue:v2.189.0@sha256:385184459f57569c54c25209f51f3b2be99ddd7c4ce9e3555b5d3eea8447b7cf >/dev/null
+  "$gotrue_image" >/dev/null
 # Resolve the exact version to a registry digest before executing it.
 # The previously recorded digest returned registry 404.
-docker pull postgrest/postgrest:v12.2.3
+scripts/docker-pull-with-retry.sh postgrest/postgrest:v12.2.3
 postgrest_image="$(docker image inspect --format '{{index .RepoDigests 0}}' postgrest/postgrest:v12.2.3)"
 echo "PostgREST resolved image: $postgrest_image"
 # Run the exact locally resolved digest. The CI logs reported two different
