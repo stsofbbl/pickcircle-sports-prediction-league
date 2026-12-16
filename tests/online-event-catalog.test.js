@@ -46,10 +46,10 @@ function harness() {
     renderDashboard() {},
     loadKoshienOnlineState: async (options) => {
       loadCalls.push(options);
-      state.activeEventId = options.eventId;
-      state.event = { id: options.eventId };
-      context.loadedKoshienOnlineEventId = options.eventId;
-      return { ok: true, event: { id: options.eventId } };
+      state.activeEventId = options.exactEventId;
+      state.event = { id: options.exactEventId };
+      context.loadedKoshienOnlineEventId = options.exactEventId;
+      return { ok: true, event: { id: options.exactEventId } };
     },
     window: {
       alert: (message) => alerts.push(message),
@@ -80,7 +80,46 @@ test("catalog selection forces an exact server load before changing tournament",
   const selected = await context.selectOnlineKoshienCatalogEvent("event-2");
 
   assert.equal(selected, true);
-  assert.deepEqual(JSON.parse(JSON.stringify(loadCalls)), [{ force: true, eventId: "event-2" }]);
+  assert.deepEqual(JSON.parse(JSON.stringify(loadCalls)), [{
+    force: true,
+    exactEventId: "event-2",
+    expectedLeagueId: "league-1",
+  }]);
+  assert.deepEqual(alerts, []);
+});
+
+test("an old selection cannot clear or notify over a newer selection after an ABA scope change", async () => {
+  const { context, alerts } = harness();
+  let resolveOld;
+  let resolveNew;
+  const oldResponse = new Promise((resolve) => { resolveOld = resolve; });
+  const newResponse = new Promise((resolve) => { resolveNew = resolve; });
+  context.loadKoshienOnlineState = async ({ exactEventId }) => {
+    const snapshot = await (exactEventId === "event-2" ? oldResponse : newResponse);
+    if (snapshot?.ok) {
+      context.state.activeEventId = exactEventId;
+      context.state.event = { id: exactEventId };
+    }
+    return snapshot;
+  };
+
+  const oldSelection = context.selectOnlineKoshienCatalogEvent("event-2");
+  context.onlineKoshienSelectionRequest = null;
+  context.onlineKoshienSelectionBusy = "";
+  context.onlineKoshienCatalog = {
+    ...context.onlineKoshienCatalog,
+    rows: [{ id: "event-3", league_id: "league-1", name: "次の大会", preset_type: "koshien", status: "open" }],
+  };
+  const newSelection = context.selectOnlineKoshienCatalogEvent("event-3");
+
+  resolveOld({ ok: false });
+  assert.equal(await oldSelection, false);
+  assert.equal(context.onlineKoshienSelectionBusy, "event-3");
+  assert.deepEqual(alerts, []);
+
+  resolveNew({ ok: true, event: { id: "event-3" } });
+  assert.equal(await newSelection, true);
+  assert.equal(context.onlineKoshienSelectionBusy, "");
   assert.deepEqual(alerts, []);
 });
 

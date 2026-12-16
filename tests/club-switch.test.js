@@ -32,6 +32,8 @@ function harness() {
     onlineLeagueId: clubs[0].league_id,
     onlineKoshienEventId: "event-1",
     loadedKoshienOnlineEventId: "event-1",
+    onlineKoshienCatalogSequence: 0,
+    onlineKoshienCatalog: { scope: "club-1", rows: [], busy: false, error: "", truncated: false },
     lastKoshienOnlineLoadUserId: "user-1",
     STORAGE_KEY: "yoso-league-state-v1",
     localStorage: {
@@ -52,6 +54,12 @@ function harness() {
     currentAuthUser: () => ({ id: "user-1", clubRole: "owner" }),
     clubRoleLabel: (role) => role === "owner" ? "CLUB Owner" : role === "co_owner" || role === "admin" ? "Co-Owner" : "Member",
     normalizeConnectionSettings: (value) => value,
+    captureOnlineKoshienScope: () => ({ leagueId: context.onlineLeagueId, configLeagueId: context.onlineLeagueId }),
+    isOnlineKoshienScopeCurrent: (scope) => String(scope.leagueId) === String(context.onlineLeagueId),
+    invalidateOnlineKoshienScope: () => {
+      context.onlineKoshienEventId = "";
+      context.loadedKoshienOnlineEventId = "";
+    },
     normalizeState: (value) => value,
     createDefaultState: () => ({ leagueName: "新しいクラブ", connection: {}, activeEventId: null, events: null, event: null }),
     escapeHtml: (value) => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;"),
@@ -102,7 +110,7 @@ test("switching persists an owned membership and reloads without refreshing old 
   assert.equal(JSON.parse(h.storage.get("yoso-league-state-v1")).leagueName, "新しいクラブ");
   assert.equal(h.reloads(), 1);
   assert.equal(h.refreshes(), 0);
-  assert.equal(h.renders(), 0);
+  assert.equal(h.renders(), 1);
 });
 
 test("a forged club id is rejected without persistence or reload", async () => {
