@@ -8367,7 +8367,8 @@ async function archiveOnlineKoshienEvent(item, requestedStatus) {
     alert("オンライン大会の状態変更は、この操作からはできません。");
     return;
   }
-  if (!isClubAdmin() || String(item.id) !== String(loadedKoshienOnlineEventId)
+  const scope = onlineKoshienCatalogScope();
+  if (!scope || !isClubAdmin() || String(item.id) !== String(loadedKoshienOnlineEventId)
       || String(item.id) !== String(state.activeEventId)) {
     alert("大会を選択して最新のオンライン状態を読み込んでください。");
     return;
@@ -8380,13 +8381,16 @@ async function archiveOnlineKoshienEvent(item, requestedStatus) {
   if (!confirm(`「${item.name}」をアーカイブしますか？`)) return;
   onlineKoshienArchiveBusy = true;
   try {
-    await archive({ eventId: item.id });
+    await archive({ eventId: item.id, leagueId: onlineLeagueId, userId: currentAuthUser().id });
+    if (scope !== onlineKoshienCatalogScope() || state.activeEventId !== item.id
+        || loadedKoshienOnlineEventId !== item.id) return;
     const snapshot = await loadKoshienOnlineState({ force: true });
+    if (scope !== onlineKoshienCatalogScope()) return;
     if (!snapshot?.ok || snapshot.event?.id !== item.id || snapshot.event?.status !== "archive") {
       throw new Error("保存後の状態を確認できませんでした。再読み込みして確認してください。");
     }
   } catch (error) {
-    alert(error?.message || "オンライン大会をアーカイブできませんでした。");
+    if (scope === onlineKoshienCatalogScope()) alert(error?.message || "オンライン大会をアーカイブできませんでした。");
   } finally {
     onlineKoshienArchiveBusy = false;
   }
@@ -8428,14 +8432,27 @@ document.addEventListener("click", async (event) => {
       return;
     }
     if (!confirm(`「${target.name}」を削除しますか？`)) return;
-    if (isSupabaseAuthEnabled() && currentAuthUser() && baseTemplateId(target.templateId) === "koshien") {
+    if (isSupabaseAuthEnabled() && baseTemplateId(target.templateId) === "koshien") {
+      const scope = onlineKoshienCatalogScope();
+      const remove = window.YosoDataService?.koshien?.deleteEvent;
+      if (!scope || typeof remove !== "function" || !isClubAdmin()
+          || eventId !== loadedKoshienOnlineEventId || eventId !== state.activeEventId) {
+        alert("削除する大会を選択して最新のオンライン状態を読み込んでください。");
+        return;
+      }
       try {
-        await window.YosoDataService?.koshien?.deleteEvent?.({
+        const result = await remove({
           eventId,
+          leagueId: onlineLeagueId,
+          userId: currentAuthUser().id,
           confirmationName: target.name,
         });
+        if (scope !== onlineKoshienCatalogScope() || !state.events.includes(target)) return;
+        if (!result?.ok || result.eventId !== eventId) throw new Error("大会の削除を確認できませんでした。");
+        if (loadedKoshienOnlineEventId === eventId) loadedKoshienOnlineEventId = "";
+        void refreshOnlineKoshienCatalog();
       } catch (error) {
-        alert(error?.message || "オンラインの大会を削除できませんでした。");
+        if (scope === onlineKoshienCatalogScope()) alert(error?.message || "オンラインの大会を削除できませんでした。");
         return;
       }
     }
