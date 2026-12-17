@@ -17,6 +17,9 @@ function createSupabaseMock({
   eventStatus = "open",
   predictionDeadline = "2099-08-31T15:00:00.000Z",
   missingEventId = "",
+  existingEventLeagueId = "league-id",
+  existingEventPreset = "koshien",
+  eventUpdateMissing = false,
   existingEventTeams = null,
   existingEventRules = {},
   structuredTeamRows = null,
@@ -24,6 +27,7 @@ function createSupabaseMock({
   matchRows = null,
   revisionSequence = null,
   eventRows = null,
+  membershipRole = "admin",
 } = {}) {
   const calls = [];
   const queries = [];
@@ -114,7 +118,7 @@ function createSupabaseMock({
       queries.push({ table: this.table, operation: this.operation, columns: this.columns, filters: { ...this.filters } });
       if (this.table === "leagues") return { data: [{ id: "league-id", invite_code: "league-code" }], error: null };
       if (this.table === "league_members" && this.filters.user_id) {
-        return { data: { league_id: "league-id", role: "admin" }, error: null };
+        return { data: { league_id: "league-id", role: membershipRole }, error: null };
       }
       if (this.table === "league_members") {
         return {
@@ -156,13 +160,15 @@ function createSupabaseMock({
         };
       }
       if (this.table === "events" && this.operation === "select" && this.filters.id) {
-        if (this.filters.id === missingEventId) return { data: null, error: null };
+        if (this.filters.id === missingEventId
+          || (this.filters.league_id && this.filters.league_id !== existingEventLeagueId)
+          || (this.filters.preset_type && this.filters.preset_type !== existingEventPreset)) return { data: null, error: null };
         return {
           data: {
             id: this.filters.id,
-            league_id: "league-id",
+            league_id: existingEventLeagueId,
             name: "選択中の夏の甲子園",
-            preset_type: "koshien",
+            preset_type: existingEventPreset,
             status: eventStatus,
             prediction_deadline: predictionDeadline,
             rules: existingEventRules,
@@ -170,6 +176,10 @@ function createSupabaseMock({
           error: null,
         };
       }
+      if (this.table === "events" && this.operation === "update") return {
+        data: eventUpdateMissing ? null : { id: this.filters.id, league_id: existingEventLeagueId, preset_type: existingEventPreset },
+        error: null,
+      };
       if (this.table === "events" && this.operation === "select") return { data: { id: "event-id" }, error: null };
       if (this.table === "players" && this.operation === "upsert") return { data: { id: "player-id" }, error: null };
       if (this.table === "players") return {
@@ -211,7 +221,7 @@ function createSupabaseMock({
   };
 }
 
-function loadDataService(supabase) {
+function loadDataService(supabase, overrides = {}) {
   const window = {
     location: { href: "https://example.test/" },
     YosoSupabase: {
@@ -219,6 +229,7 @@ function loadDataService(supabase) {
       hasConfig: () => true,
       client: () => supabase,
       sessionUser: async () => ({ id: "user-id", email: "admin@example.test", user_metadata: { display_name: "Admin" } }),
+      ...overrides,
     },
   };
   window.YosoKoshienResults = require("../js/koshien-results.js");
@@ -301,6 +312,7 @@ test("transactional result failure rejects without falling back to separate tabl
 
   await assert.rejects(
     service.koshien.saveSnapshot({
+      leagueId: "league-id", userId: "user-id",
       state: { approvalPolicy: "half" },
       event: completedEvent(),
       participantName: "Admin",
@@ -351,6 +363,7 @@ test("score payload preparation failure stops before the result transaction", as
 
   await assert.rejects(
     service.koshien.saveSnapshot({
+      leagueId: "league-id", userId: "user-id",
       state: { approvalPolicy: "half" },
       event: completedEvent(),
       participantName: "Admin",
@@ -368,6 +381,7 @@ test("completed results reject when scoreRows is empty", async () => {
 
   await assert.rejects(
     service.koshien.saveSnapshot({
+      leagueId: "league-id", userId: "user-id",
       state: { approvalPolicy: "half" },
       event: completedEvent(),
       participantName: "Admin",
@@ -383,6 +397,7 @@ test("saveSnapshot returns ok only after matches, scores, and raw results succee
   const service = loadDataService(supabase.client);
 
   const result = await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id",
     state: { approvalPolicy: "half" },
     event: completedEvent(),
     participantName: "Admin",
@@ -420,6 +435,7 @@ test("phase 1 autosave never writes later-phase tables directly", async () => {
   event.results = { matches: [], finishes: {} };
 
   await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id",
     state: { approvalPolicy: "half" },
     event,
     participantName: "Admin",
@@ -450,6 +466,7 @@ test("phase 1 save uses the explicitly displayed event id for the RPC", async ()
     captain: "Team A",
   };
   await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id",
     state: { approvalPolicy: "half" },
     event,
     eventId: displayedEventId,
@@ -462,6 +479,7 @@ test("phase 1 save uses the explicitly displayed event id for the RPC", async ()
 
   await assert.rejects(
     service.koshien.saveSnapshot({
+      leagueId: "league-id", userId: "user-id",
       state: { approvalPolicy: "half" },
       event,
       eventId: "stale-local-event-id",
@@ -480,6 +498,7 @@ test("phase 1 save uses the explicitly displayed event id for the RPC", async ()
   const failingService = loadDataService(failingSupabase.client);
   await assert.rejects(
     failingService.koshien.saveSnapshot({
+      leagueId: "league-id", userId: "user-id",
       state: { approvalPolicy: "half" },
       event,
       eventId: displayedEventId,
@@ -503,6 +522,7 @@ test("existing Koshien autosave never rewrites the roster or draw-owned rules", 
   event.results = { matches: [], finishes: {} };
 
   await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id",
     state: { approvalPolicy: "half" },
     event,
     participantName: "Admin",
@@ -518,24 +538,41 @@ test("existing Koshien autosave never rewrites the roster or draw-owned rules", 
   assert.equal(supabase.calls.some((call) => call.name === "replace_koshien_representatives"), false);
 });
 
-test("new Koshien roster initialization uses the atomic representative RPC", async () => {
-  const supabase = createSupabaseMock({ missingEventId: "event-id" });
+test("snapshot save rejects missing, cross-club, other-preset, closed and draft events without writes", async () => {
+  for (const opts of [
+    { missingEventId: "event-id" }, { existingEventLeagueId: "other-league" },
+    { existingEventPreset: "ranking_v1" }, { eventStatus: "draft" },
+    { eventStatus: "finalized" }, { eventStatus: "archive" }, { eventStatus: "resultWait" },
+  ]) {
+    const supabase = createSupabaseMock(opts);
+    const service = loadDataService(supabase.client);
+    const event = withDefault49Roster(completedEvent());
+    event.status = "open";
+    event.results = { matches: [], finishes: {} };
+    await assert.rejects(service.koshien.saveSnapshot({
+      event, leagueId: "league-id", userId: "user-id", participantName: "Admin",
+    }), /既存甲子園大会/);
+    assert.equal(supabase.calls.length, 0);
+  }
+});
+
+test("snapshot save requires actor and club and confirms scoped UPDATE before child writes", async () => {
+  for (const args of [{ leagueId: "", userId: "user-id" }, { leagueId: "league-id", userId: "other" }, { leagueId: "other-league", userId: "user-id" }]) {
+    const supabase = createSupabaseMock();
+    const service = loadDataService(supabase.client);
+    await assert.rejects(service.koshien.saveSnapshot({ ...args, event: completedEvent() }), /クラブ/);
+    assert.equal(supabase.calls.length, 0);
+  }
+  const supabase = createSupabaseMock({ eventUpdateMissing: true });
   const service = loadDataService(supabase.client);
-  const event = withDefault49Roster(completedEvent());
-  event.status = "open";
-  event.deadline = "2099-08-31T15:00:00.000Z";
+  const event = completedEvent();
   event.results = { matches: [], finishes: {} };
-
-  await service.koshien.saveSnapshot({
-    state: { approvalPolicy: "half" },
-    event,
-    participantName: "Admin",
-    scoreRows: [],
-  });
-
-  assert.equal(supabase.calls.some((call) => call.name === "replace_koshien_representatives"), true);
-  assert.equal(supabase.calls.some((call) => call.table === "event_teams" && call.operation === "upsert"), false);
-  assert.equal(supabase.calls.some((call) => call.table === "teams" && call.operation === "upsert"), false);
+  await assert.rejects(service.koshien.saveSnapshot({
+    event, leagueId: "league-id", userId: "user-id", participantName: "Admin",
+  }), /対象大会の更新/);
+  assert.deepEqual(supabase.calls.map(c => [c.table, c.operation]), [["events", "update"]]);
+  const query = supabase.queries.find(q => q.table === "events" && q.operation === "update");
+  assert.deepEqual(query.filters, { id: "event-id", league_id: "league-id", preset_type: "koshien", status: "open" });
 });
 
 test("a 49-row display roster with an incomplete structured roster is atomically repaired", async () => {
@@ -561,6 +598,7 @@ test("a 49-row display roster with an incomplete structured roster is atomically
   event.results = { matches: [], finishes: {} };
 
   await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id",
     state: { approvalPolicy: "half" },
     event,
     participantName: "Admin",
@@ -599,6 +637,7 @@ test("an incomplete display roster is repaired from the saved 49-school rules sn
   event.results = { matches: [], finishes: {} };
 
   await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id",
     state: { approvalPolicy: "half" },
     event,
     participantName: "Admin",
@@ -637,6 +676,7 @@ test("existing Koshien autosave preserves confirmed DB start rounds", async () =
   event.results = { matches: [], finishes: {} };
 
   await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id",
     state: { approvalPolicy: "half" },
     event,
     participantName: "Admin",
@@ -657,6 +697,7 @@ test("resultWait result save does not rewrite prediction tables after the deadli
   event.predictions.Admin = { teams: ["Team A"], captain: "Team A" };
 
   const result = await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id",
     state: { approvalPolicy: "half" },
     event,
     participantName: "Admin",
@@ -679,6 +720,7 @@ test("prediction-only fallback reports partial when structured tables are missin
   event.predictions.Admin = { teams: ["Team A"], captain: "Team A" };
 
   const result = await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id",
     state: { approvalPolicy: "half" },
     event,
     participantName: "Admin",
@@ -1089,4 +1131,60 @@ test("snapshot rejects a scoreboard modified between revision reads", async () =
     /大会結果が読み込み中に変更されました/,
   );
   assert.equal(supabase.calls.filter(call => call.name === "koshien_admin_result_revision").length, 2);
+});
+
+test("a member can still submit a prediction but never rewrites the event or results", async () => {
+  const mock = createSupabaseMock({ membershipRole: "member" });
+  const service = loadDataService(mock.client);
+  const event = completedEvent();
+  event.status = "open";
+  event.deadline = "2099-08-31T15:00:00.000Z";
+  event.predictions.Member = {
+    teams: ["Team A", "Team B", "Team C", "Team D", "Team E", "Team F", "Team G", "Team H"],
+    captain: "Team A",
+  };
+  const result = await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id", participantName: "Member", event,
+  });
+  assert.equal(result.ok, true);
+  assert.deepEqual(mock.calls.map(call => call.name || call.table), ["players", "save_koshien_phase1_prediction"]);
+  assert.equal(mock.calls[1].args.p_event_id, event.id);
+  assert.deepEqual(mock.queries.find(q => q.table === "events").filters, {
+    id: event.id, league_id: "league-id", preset_type: "koshien",
+  });
+});
+
+test("a scope change blocks the next write including the result transaction", async () => {
+  for (const change of ["viewer", "club", "selection", "after-player"]) {
+    const mock = createSupabaseMock();
+    const readStarted = () => mock.queries.some(q => q.table === "events");
+    const service = loadDataService(mock.client, {
+      sessionUser: async () => ({ id: change === "viewer" && readStarted() ? "other" : "user-id" }),
+      config: () => ({
+        activeLeagueId: change === "club" && readStarted() ? "other" : "league-id",
+        sync: { autoSaveKoshien: true },
+      }),
+    });
+    await assert.rejects(service.koshien.saveSnapshot({
+      leagueId: "league-id", userId: "user-id", participantName: "Admin", event: completedEvent(),
+      scoreRows: [{ name: "Admin", score: 6, breakdown: { phase1: 6 } }],
+      isCurrent: () => change !== "selection" && !mock.calls.some(call => call.table === "players"),
+    }), /保存中/);
+    assert.deepEqual(mock.calls.map(call => call.name || call.table),
+      change === "after-player" ? ["events", "players"] : []);
+  }
+});
+
+test("an acknowledged result save does not depend on another network auth request", async () => {
+  const mock = createSupabaseMock();
+  const service = loadDataService(mock.client, {
+    sessionUser: async () => mock.calls.some(c => c.name === "save_koshien_result_snapshot")
+      ? null : { id: "user-id" },
+  });
+  const result = await service.koshien.saveSnapshot({
+    leagueId: "league-id", userId: "user-id", participantName: "Admin", event: completedEvent(),
+    scoreRows: [{ name: "Admin", score: 6, breakdown: { phase1: 6 } }],
+  });
+  assert.equal(result.ok, true);
+  assert.equal(mock.calls.filter(c => c.name === "save_koshien_result_snapshot").length, 1);
 });

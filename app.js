@@ -856,7 +856,6 @@ function koshienSaveSkipMessage(reason) {
   if (reason === "Supabase session is not ready") return "Supabaseログインが確認できません。メールアドレスでログインしてください。";
   if (reason === "league is not ready") return "参加リーグを確認できませんでした。リーグIDを確認してください。";
   if (reason === "online Koshien state is not loaded") return "オンラインの正式な甲子園大会を読み込んでから保存してください。";
-  if (reason === "admin must create the Koshien event before members can save predictions") return "まだ管理者が甲子園大会をオンライン作成していません。先に管理者で保存してください。";
   return "Supabaseへ保存できませんでした。設定とログイン状態を確認してください。";
 }
 
@@ -1716,13 +1715,25 @@ async function saveKoshienOnlineNow({ participantName = currentKoshienParticipan
     || activeEventId !== displayedEventId) {
     return { skipped: true, reason: "online Koshien state is not loaded" };
   }
+  const userId = String(currentAuthUser()?.id || "");
+  const leagueId = String(onlineLeagueId || "");
+  if (!userId) return { skipped: true, reason: "Supabase session is not ready" };
+  if (!leagueId) return { skipped: true, reason: "league is not ready" };
+  const selectedEvent = state.event;
+  const isCurrent = () => currentAuthUser()?.id === userId && onlineLeagueId === leagueId
+    && state.event === selectedEvent && state.event.id === displayedEventId
+    && state.activeEventId === displayedEventId && loadedKoshienOnlineEventId === displayedEventId
+    && onlineKoshienEventId === displayedEventId;
   const result = await window.YosoDataService.koshien.saveSnapshot({
-    state,
+    leagueId,
+    userId,
+    isCurrent,
     event: state.event,
     eventId: displayedEventId,
     participantName,
     scoreRows: koshienHasScorableResults(state.event) ? koshienScoreRows() : [],
   });
+  if (!isCurrent()) return { skipped: true, reason: "online Koshien state is not loaded" };
   if (!result?.skipped && updateConnection) {
     state.connection = normalizeConnectionSettings({ ...state.connection, mode: "supabase", lastSyncAt: new Date().toISOString() });
     saveLocalStateOnly();
@@ -5620,6 +5631,11 @@ async function saveKoshienMatchResult(matchId) {
   renderActiveEventManager();
   try {
     const result = await saveKoshienOnlineNow({ participantName: currentKoshienParticipantName(), updateConnection: false });
+    if (result?.skipped) {
+      setKoshienMatchMessage(koshienSaveSkipMessage(result.reason), "error");
+      renderScoresOnly();
+      return false;
+    }
     await Promise.all([
       refreshKoshienPhase2DraftState({ renderAfter: false }),
       refreshKoshienLaterPhaseState({ renderAfter: false }),

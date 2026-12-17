@@ -78,6 +78,7 @@ function createSyncHarness({ loadedEventId = "", loadSnapshot, refreshError = nu
     queueKoshienOnlineSave() {
       saveCalls.push({ automatic: true });
     },
+    onlineLeagueId: "league-id",
     onlineKoshienEventId: "event-id",
     loadedKoshienOnlineEventId: loadedEventId,
     onlineKoshienLoadState: { status: "idle", reason: "" },
@@ -136,6 +137,8 @@ test("an explicit save is allowed only after the formal online event has loaded"
   const saved = await afterLoad.context.saveKoshienOnlineNow();
   assert.equal(saved?.ok, true);
   assert.equal(afterLoad.saveCalls.length, 1);
+  assert.equal(afterLoad.saveCalls[0].leagueId, "league-id");
+  assert.equal(afterLoad.saveCalls[0].userId, "user-id");
 });
 
 test("a local state from another event is never sent to the formal event", async () => {
@@ -174,4 +177,28 @@ test("a partially failed online refresh cannot leave saving enabled", async () =
 
   assert.equal(result?.skipped, true);
   assert.deepEqual(saveCalls, []);
+});
+
+test("missing club or session prevents saving a loaded event", async () => {
+  for (const overrides of [{ onlineLeagueId: "" }, { currentAuthUser: () => null }]) {
+    const { context, saveCalls } = createSyncHarness({ loadedEventId: "event-id" });
+    Object.assign(context, overrides);
+    assert.equal((await context.saveKoshienOnlineNow()).skipped, true);
+    assert.deepEqual(saveCalls, []);
+  }
+});
+
+test("a late save cannot mark another viewer, club or reloaded event as synced", async () => {
+  for (const change of [
+    (ctx) => { ctx.onlineLeagueId = "other-club"; },
+    (ctx) => { ctx.currentAuthUser = () => ({ id: "other" }); },
+    (ctx) => { ctx.state.event = { ...ctx.state.event }; },
+    (ctx) => { ctx.loadedKoshienOnlineEventId = ""; },
+  ]) {
+    const { context } = createSyncHarness({ loadedEventId: "event-id" });
+    const pending = context.saveKoshienOnlineNow();
+    change(context);
+    assert.equal((await pending).skipped, true);
+    assert.equal(context.state.connection.lastSyncAt, undefined);
+  }
 });
