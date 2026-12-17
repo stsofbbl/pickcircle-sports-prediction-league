@@ -257,3 +257,41 @@ test("mobile re-invitations use selected history, explicit consent and a separat
     }
   }
 });
+
+test("declining one club blocks only that invitation path for exactly 168 hours", (t) => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL server binaries unavailable");
+  const { sql, restoreCopy } = disposableDatabase(t);
+  installClubFixture(sql);
+  const db = restoreCopy(copyName);
+  const other = id(11);
+  db(`BEGIN;
+    ${apply}
+    INSERT INTO public.leagues(id,name,invite_code,created_by) VALUES ('${other}','Other','FIXTURE2','${visitor}');
+    INSERT INTO public.league_members(league_id,user_id,role) VALUES ('${other}','${visitor}','owner');
+    COMMIT;`);
+  const first = actor(db, member, request);
+  const second = actor(db, member, `SELECT request_id FROM public.request_club_join('${other}')`);
+  actor(db, owner, review(first, false));
+  actor(db, visitor, review(second, false));
+  const otherCandidates = `SELECT prior FROM reinvite.candidates('${other}')`;
+  assert.equal(actor(db, owner, candidates), first);
+  assert.equal(actor(db, visitor, candidates), "");
+  assert.equal(actor(db, visitor, otherCandidates), second);
+  assert.equal(actor(db, owner, otherCandidates), "");
+  expectFailure(db, visitor, issue(first));
+  expectFailure(db, owner, issue(second));
+
+  const declined = actor(db, owner, issue(first));
+  const accepted = actor(db, visitor, issue(second));
+  expectFailure(db, owner, cancel(accepted));
+  expectFailure(db, visitor, cancel(declined));
+  actor(db, member, cancel(declined));
+  assert.equal(db(`SELECT extract(epoch FROM blocked_until-closed_at) = 604800
+    FROM reinvite.offers WHERE id='${declined}';`), "t");
+  assert.equal(actor(db, member, inbox), accepted);
+  const next = actor(db, member, accept(accepted));
+  assert.equal(actor(db, visitor, review(next, true)), "approved");
+  assert.equal(actor(db, member, "SELECT league_id FROM public.list_my_clubs()"), other);
+  assert.equal(actor(db, owner, pending), "");
+  expectFailure(db, owner, issue(first));
+});

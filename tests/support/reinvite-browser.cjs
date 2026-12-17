@@ -47,6 +47,7 @@ async function exercise({ owner, action, width, target, loseReceipt }) {
     press(row.querySelector('[data-action="' + action + '"]'));
     press(root.querySelector('[data-action="back"]'));
     press(row.querySelector('[data-action="' + action + '"]'));
+    if (action === "cancel") check(root.innerText.includes("このクラブからは7日間"), "unclear scope");
     const confirm = root.querySelector('[data-action="confirm"]');
     press(confirm);
     confirm.click();

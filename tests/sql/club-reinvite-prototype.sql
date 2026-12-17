@@ -86,6 +86,7 @@ $$;
 
 CREATE FUNCTION reinvite.cancel(invitation uuid) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+DECLARE decision_time timestamptz;
 BEGIN
   -- Serialize declines with offer and accept on the same decision first.
   PERFORM 1 FROM public.league_join_requests r JOIN reinvite.offers o ON o.prior_id=r.id
@@ -93,7 +94,8 @@ BEGIN
     FOR UPDATE OF r;
   IF NOT FOUND THEN RAISE EXCEPTION 'unavailable' USING ERRCODE='42501'; END IF;
   -- A decline or withdrawal must also stop a stale retry from reissuing.
-  UPDATE reinvite.offers o SET closed_at=clock_timestamp(),blocked_until=clock_timestamp()+interval '7 days'
+  decision_time := clock_timestamp();
+  UPDATE reinvite.offers o SET closed_at=decision_time,blocked_until=decision_time+interval '168 hours'
   FROM public.league_join_requests r WHERE o.id=invitation AND o.closed_at IS NULL AND r.id=o.prior_id
     AND (r.requester_id=auth.uid() OR public.is_league_owner(r.league_id));
   IF NOT FOUND THEN RAISE EXCEPTION 'unavailable' USING ERRCODE='42501'; END IF;

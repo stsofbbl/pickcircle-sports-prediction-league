@@ -21,7 +21,7 @@ function mountReinvite(root, { owner, call }) {
     },
     cancel: {
       label: "辞退", confirm: "辞退する", success: "招待を辞退しました。",
-      explanation: "この招待は使えなくなり、7日間は再招待されません。",
+      explanation: "この招待は使えなくなります。このクラブからは7日間、再招待されません。",
     },
   };
   const status = node("p");
