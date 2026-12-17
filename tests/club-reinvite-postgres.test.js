@@ -1,5 +1,5 @@
 const { spawnSync } = require("node:child_process");
-const { visit, verifySwitch } = require("./support/reinvite-browser.cjs");
+const { visit, verifySwitch, verifyLifecycle, verifyHistoryBack } = require("./support/reinvite-browser.cjs");
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { available, disposableDatabase } = require("./support/postgres.cjs");
@@ -239,6 +239,8 @@ test("mobile re-invitations use selected history, explicit consent and a separat
     .find((name) => spawnSync(name, ["--version"]).status === 0);
   if ((!chrome || !available) && !process.env.GITHUB_ACTIONS) return t.skip("Chrome or PostgreSQL unavailable");
   assert.ok(chrome && available);
+  await t.test("history back clears the previous account before restoring", () => verifyHistoryBack(chrome));
+  await t.test("restoring a page requires a fresh session before showing invitations", () => verifyLifecycle(chrome));
   await t.test("switching clubs invalidates old lists, submissions and confirmations", () => verifySwitch(chrome));
   await t.test("a new profile and reload recover only this account's current invitations and reviews", (t) => resumeFlow(t, chrome));
   await t.test("normal responses", (t) => mobileFlow(t, chrome, false));

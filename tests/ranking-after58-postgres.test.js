@@ -12,6 +12,7 @@ const fixture = read("tests/sql/ranking-v1-save-visibility-fixture.sql");
 const candidate = "supabase/release-candidates/koshien-official-integrity/";
 const manifest = JSON.parse(read(candidate + "release-manifest.json"));
 const conflictDir = "supabase/release-candidates/koshien-http-conflict/";
+const { verifyRankingRestore } = require("./support/ranking-restore.cjs");
 const core = ["events", "predictions", "scores", "results", "players", "league_members"];
 
 // Reuse the exact conflict RPCs and assertions, but keep the ranking
@@ -89,8 +90,8 @@ function inspect(sql, query, drift = "") {
 
 // pg_dump excludes temporary tables. Recreate only the fixture's case inputs
 // and old-event snapshot, then execute the same ranking checks as CI.
+const inputs = fixture.match(/CREATE TEMP TABLE inputs AS[^;]+;\s*GRANT SELECT ON inputs TO authenticated;/)[0];
 function verifyRanking(sql, patched) {
-  const inputs = fixture.match(/CREATE TEMP TABLE inputs AS[^;]+;\s*GRANT SELECT ON inputs TO authenticated;/)[0];
   const snapshot = fixture.match(/CREATE TEMP TABLE legacy_snapshot AS[^;]+;/)[0];
   const files = [
     "prototypes/ranking-v1/save-visibility.sql",
@@ -117,9 +118,10 @@ function verifyRanking(sql, patched) {
   assert.equal(sql("SELECT to_regnamespace('ranking_v1_private') IS NULL;"), "t");
 }
 
-test("restored ranking rehearsal distinguishes the four #58 additions from unexpected drift", (t) => {
+test("restored ranking rehearsal distinguishes the four #58 additions from unexpected drift", async (t) => {
   if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL server binaries unavailable");
-  const { sql, restoreCopy } = disposableDatabase(t);
+  const source = disposableDatabase(t);
+  const { sql, restoreCopy } = source;
   // Only the six shared tables have production-shaped definitions. Empty
   // dependencies cover the conflict and year guards, not the full tournament.
   sql(fixture + `
@@ -217,4 +219,21 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
     assert.equal(dataDigest(copy), initialData);
   }
   assert.deepEqual(inspect(restored, query), result);
+  await t.test("a separate cluster preserves private picks, scores and idempotent finalization", (t) => {
+    const gate = execFileSync(process.execPath, ["scripts/verify-ranking-v1-release.cjs", "--sql"], { cwd: root, encoding: "utf8" });
+    const ranking = JSON.parse(read("prototypes/ranking-v1/release-manifest.json"));
+    const install = ranking.db_apply_order.flatMap(({ path }) => path.endsWith("/membership-integrity.sql")
+      ? [read(path), read("tests/sql/fixtures/ranking-v1-production-membership.sql")] : [read(path)]);
+    sql(["BEGIN;", ...install, "COMMIT;"].join("\n"));
+    assert.equal(dataDigest(sql), initialData);
+    const verifyGate = (run) => {
+      const checks = Object.entries(inspect(run, gate));
+      assert.equal(checks.length, 8);
+      for (const [category, check] of checks) assert.equal(check.ok, true, category);
+      run(["BEGIN;", conflicts("PT409"), "ROLLBACK;"].join("\n"));
+    };
+    verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate });
+    assert.equal(dataDigest(original), initialData);
+    assert.equal(original("SELECT to_regnamespace('ranking_v1_private') IS NULL;"), "t");
+  });
 });

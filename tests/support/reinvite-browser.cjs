@@ -185,4 +185,113 @@ async function verifySwitch(chrome) {
   await browseFixture(chrome, scenario, () => assert.fail("unexpected RPC"), clubAppRoutes(scenario, setup));
 }
 
-module.exports = { visit, verifySwitch };
+
+// Use browser lifecycle events without depending on the runner's BFCache eligibility.
+async function lifecycleScenario() {
+  const root = document.querySelector("main");
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+  const hide = () => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+  const show = () => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+  const session = new AbortController();
+  const row = { prior: crypto.randomUUID(), display_name: "Private", reviewed_at: new Date(), invitation: null };
+  const calls = [];
+  let result = "pass";
+  try {
+    const delayed = Promise.withResolvers();
+    let resolveSession = () => ({ owner: true, call: (name) => { calls.push(name); return [row]; } });
+    bindReinvite(root, { signal: session.signal, resolveSession: () => resolveSession() });
+    await tick();
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    document.dispatchEvent(new Event("visibilitychange"));
+    check(!root.textContent, "backgrounded panel retained");
+    delete document.hidden;
+    document.dispatchEvent(new Event("visibilitychange"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    await tick();
+    check(calls.join() === "owner_panel,owner_panel", "tab resume must read once");
+    calls.length = 0;
+    root.querySelector('[data-action="offer"]').click();
+    const oldButton = root.querySelector('[data-action="confirm"]');
+    hide();
+    check(!root.textContent, "old confirmation retained");
+    oldButton.click();
+    resolveSession = () => delayed.promise;
+    show();
+    check(!root.textContent.includes("Private"), "stale data before identity check");
+    hide();
+    resolveSession = () => ({ owner: false, call: (name) => { calls.push(name); return []; } });
+    show();
+    show();
+    await tick();
+    delayed.resolve({ owner: true, call: () => { calls.push("stale"); return [row]; } });
+    await tick();
+    check(calls.join() === "recipient_panel" && !root.textContent.includes("Private"), "stale session or repeated read");
+    hide();
+    resolveSession = () => { throw Error("private reason"); };
+    show();
+    await tick();
+    check(root.textContent.includes("再確認") && !root.textContent.includes("private reason"), "unsafe auth failure");
+    resolveSession = () => ({ owner: false, call: () => [] });
+    root.querySelector("button").click();
+    await tick();
+    check(root.textContent.includes("再招待や申請状況はありません"), "resume retry");
+    session.abort();
+    show();
+    await tick();
+    check(!root.textContent, "signed-out panel resumed");
+  } catch (error) {
+    result = error.message;
+  }
+  await fetch("/rpc", { method: "POST", body: JSON.stringify({ name: "done", args: { result } }) });
+}
+
+async function verifyLifecycle(chrome) {
+  const routes = new Map([
+    ["/", '<!doctype html><meta charset="utf-8"><main></main><script src="/panel.js"></script>'],
+    ["/panel.js", read("prototypes/club-reinvite/panel.js") + "\n;(" + lifecycleScenario.toString() + ")();"],
+  ]);
+  await browseFixture(chrome, { owner: true }, () => assert.fail("unexpected RPC"), routes);
+}
+
+// Navigate away and back for real. Chromium may restore the document or reload it.
+function backScenario() {
+  const root = document.querySelector("main");
+  const signal = new AbortController().signal;
+  const report = (result) => fetch("/rpc", { method: "POST", body: JSON.stringify({ name: "done", args: { result } }) });
+  bindReinvite(root, { signal, resolveSession: async () => {
+    if (sessionStorage.returning) {
+      if (root.textContent) await report("stale data before session check");
+      return { owner: false, call: () => [] };
+    }
+    const row = { prior: crypto.randomUUID(), display_name: "Private", reviewed_at: new Date(), invitation: null };
+    return { owner: true, call: () => [row] };
+  } });
+  window.addEventListener("pagehide", () => {
+    sessionStorage.cleared = String(!root.textContent);
+  });
+  window.addEventListener("pageshow", async () => {
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    if (!sessionStorage.returning) {
+      if (!root.textContent.includes("Private")) return report("missing initial session");
+      sessionStorage.returning = "yes";
+      location.assign("/club");
+      return;
+    }
+    const fresh = sessionStorage.cleared === "true" && !root.textContent.includes("Private")
+      && root.textContent.includes("再招待や申請状況はありません");
+    await report(fresh ? "pass" : "old session after history back");
+  });
+}
+
+async function verifyHistoryBack(chrome) {
+  const routes = new Map([
+    ["/", '<!doctype html><meta charset="utf-8"><main></main><script src="/panel.js"></script>'],
+    ["/panel.js", read("prototypes/club-reinvite/panel.js") + "\n;(" + backScenario.toString() + ")();"],
+    ["/club", '<!doctype html><script src="/back.js"></script>'],
+    ["/back.js", 'window.addEventListener("load", () => setTimeout(() => history.back(), 0));'],
+  ]);
+  await browseFixture(chrome, { owner: true }, () => assert.fail("unexpected RPC"), routes);
+}
+
+module.exports = { visit, verifySwitch, verifyLifecycle, verifyHistoryBack };

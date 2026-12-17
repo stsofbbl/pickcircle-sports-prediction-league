@@ -185,3 +185,48 @@ function mountReinvite(root, { owner, call, isCurrent = () => true, signal }) {
   }
   return load();
 }
+
+// The host owns one binding per root and aborts it on account/club change.
+// Re-resolve the session-bound adapter after every suspension. Never replay a write.
+function bindReinvite(root, { signal, resolveSession }) {
+  if (signal.aborted) return;
+  let active;
+  let away = false;
+
+  function suspend() {
+    active?.abort();
+    active = undefined;
+    root.replaceChildren();
+    root.removeAttribute("aria-busy");
+  }
+
+  async function resume() {
+    if (active || away || document.hidden || signal.aborted) return;
+    const current = new AbortController();
+    active = current;
+    try {
+      const session = await resolveSession(current.signal);
+      if (current.signal.aborted) return;
+      if (!session || typeof session.call !== "function" || typeof session.owner !== "boolean"
+          || (session.isCurrent && !session.isCurrent())) throw Error("session unavailable");
+      await mountReinvite(root, { ...session, signal: current.signal });
+    } catch {
+      if (current.signal.aborted) return;
+      const retry = document.createElement("button");
+      retry.type = "button";
+      retry.textContent = "ログイン状態を再確認";
+      retry.addEventListener("click", () => {
+        suspend();
+        resume();
+      }, { signal: current.signal });
+      root.replaceChildren(retry);
+    }
+  }
+
+  signal.addEventListener("abort", suspend, { once: true });
+  window.addEventListener("pagehide", () => { away = true; suspend(); }, { signal });
+  window.addEventListener("pageshow", () => { away = false; resume(); }, { signal });
+  document.addEventListener("visibilitychange", () => document.hidden ? suspend() : resume(), { signal });
+  suspend();
+  resume();
+}
