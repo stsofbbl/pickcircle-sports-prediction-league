@@ -329,3 +329,88 @@ test("a search application keeps the unrelated pending link", async () => {
   assert.ok(h.saved());
   assert.equal(c.clubEntryFields.inviteCode, "JOIN42");
 });
+
+function historyHarness(status, requestJoin = async () => {
+  throw Object.assign(new Error("join request is already pending"), { code: "23505" });
+}) {
+  const h = joinHarness(requestJoin);
+  const league = h.context.window.YosoDataService.league;
+  const history = { ...h.destination, request_id: "history", request_status: status };
+  league.listMyJoinRequests = async () => [history];
+  return { ...h, league, history };
+}
+
+test("a prior rejection or old approval is not a pending application or current membership", async () => {
+  for (const [status, label] of [["rejected", "前回の申請は承認されませんでした"], ["approved", "過去に承認"]]) {
+    const h = historyHarness(status);
+    await h.request();
+    assert.ok(h.markup().includes(label));
+    assert.match(h.markup(), /管理者/);
+    let sends = 0;
+    h.league.requestJoin = async () => { sends++; return receipt; };
+    await h.request();
+    assert.equal(sends, 0);
+    assert.doesNotMatch(h.markup(), /already pending|承認待ち|参加申請しました|data-club-action="request"/);
+    assert.match(h.markup(), /状況を更新/);
+    assert.ok(h.saved());
+  }
+});
+
+test("a lost response resolves only from a matching pending receipt without posting twice", async () => {
+  let sent = 0;
+  const h = historyHarness("pending", async () => { sent++; throw Error("lost response"); });
+  await h.request();
+  assert.equal(sent, 1);
+  assert.match(h.markup(), /承認待ち/);
+  assert.doesNotMatch(h.markup(), /lost response|参加申請しました|data-club-action="request"/);
+  assert.equal(h.context.clubPathwayState.messageKind, "");
+  assert.ok(h.saved());
+});
+
+test("a duplicate against active membership reports membership, not pending", async () => {
+  const h = historyHarness("approved");
+  h.league.listMyClubs = async () => [h.club, { ...h.destination, membership_role: "member" }];
+  await h.request();
+  assert.match(h.context.clubPathwayState.message, /参加中/);
+  assert.doesNotMatch(h.markup(), /already pending|承認待ち|過去に承認/);
+});
+
+test("an unrelated, malformed or unreadable history cannot confirm a failed application", async () => {
+  for (const read of [async () => [{ league_id: "elsewhere", request_id: "other", request_status: "pending" }],
+    async () => [{ league_id: "club-2", request_status: "pending" }],
+    async () => { throw Error("unavailable"); }, undefined]) {
+    const h = historyHarness("pending");
+    h.league.listMyJoinRequests = read;
+    await h.request();
+    assert.match(h.context.clubPathwayState.message, /確認できません/);
+    assert.doesNotMatch(h.context.clubPathwayState.message, /already pending|承認待ち|参加申請しました/);
+    assert.ok(h.saved());
+  }
+});
+
+test("an account change while reconciling an application discards the previous outcome", async () => {
+  const h = historyHarness("pending");
+  h.league.listMyJoinRequests = async () => {
+    h.setUser({ id: "other" });
+    h.context.clubPathwayState = { ...h.context.clubPathwayState, busy: true, message: "new account" };
+    return [h.history];
+  };
+  await h.request();
+  assert.equal(h.context.clubPathwayState.message, "new account");
+  assert.equal(h.context.clubPathwayState.busy, true);
+  assert.ok(h.saved());
+});
+
+test("checking blocked history ignores pending requests for other clubs and tracks new decisions", async () => {
+  const h = historyHarness("rejected");
+  await h.request();
+  h.league.listMyJoinRequests = async () => [h.history, {
+    league_id: "elsewhere", request_status: "pending", request_id: "other",
+  }];
+  await h.click("refresh-membership", h.destination.league_id);
+  assert.match(h.context.clubPathwayState.message, /管理者/);
+  h.league.listMyJoinRequests = async () => [{ ...h.history, request_id: "new", request_status: "pending" }];
+  await h.click("refresh-membership", h.destination.league_id);
+  assert.match(h.context.clubPathwayState.message, /承認待ち/);
+  assert.doesNotMatch(h.markup(), /前回の申請|data-club-action="request"/);
+});
