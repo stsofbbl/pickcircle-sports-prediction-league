@@ -71,8 +71,8 @@ function createRankingController({client}){
   return Object.freeze({
     select,
     getState:()=>copy(state),
-    list:()=>run("list",async s=>{
-      const data=await api.list();current(s);
+    list:(after=null)=>run("list",async s=>{
+      const data=await api.list(after);current(s);
       state.catalog=catalogView(data);return state.catalog;
     }),
     refresh:()=>run("refresh",read),

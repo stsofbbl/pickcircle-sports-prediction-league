@@ -86,3 +86,22 @@ test("draft review requires a displayable name, sport and unambiguous deadline",
     await assert.rejects(h.api.draftReview(),/invalid/);
   }
 });
+
+test("catalog continuation binds a cursor to the current member and discards late pages",async()=>{
+  const h=harness(),base={actorId,leagueId,events:[],truncated:false};
+  h.respond(async()=>({data:base}));
+  await h.api.list();
+  assert.deepEqual(h.calls[0],{name:"ranking_v1_api_list",args:{p_actor_id:actorId,p_league_id:leagueId}});
+  await h.api.list("last");
+  assert.deepEqual(h.calls[1],{name:"ranking_v1_api_more",args:{p_actor_id:actorId,p_league_id:leagueId,p_after:"last"}});
+  for(const after of ["","x".repeat(129),1])assert.throws(()=>h.api.list(after));
+  assert.equal(h.calls.length,2);
+  for(const patch of [{leagueId:"wrong"},{events:[{id:"last"}]},{truncated:true}]){
+    h.respond(async()=>({data:{...base,...patch}}));
+    await assert.rejects(h.api.list("last"));
+  }
+  let finish;h.respond(()=>new Promise(resolve=>finish=resolve));
+  const pending=h.api.list("last");
+  h.change({generation:2});finish({data:base});
+  await assert.rejects(pending,/scope changed/);
+});

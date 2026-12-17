@@ -69,9 +69,15 @@ function createRankingApi({client,getScope}){
       });
     },
     close:()=>call("ranking_v1_api_close",{},true,data=>managementCheck(data,"resultWait")),
-    list:()=>call("ranking_v1_api_list",{},false,data=>{
-      need(Array.isArray(data.events)&&data.events.length<=100&&typeof data.truncated==="boolean","invalid ranking catalog");
-    }),
+    list:(after=null)=>{
+      const first=after===null;
+      need(first||typeof after==="string"&&after.length>0&&after.length<=128,"invalid catalog cursor");
+      return call(first?"ranking_v1_api_list":"ranking_v1_api_more",first?{}:{p_after:after},false,data=>{
+        need(Array.isArray(data.events)&&data.events.length<=100&&typeof data.truncated==="boolean"
+          &&(!data.truncated||data.events.length===100)
+          &&(first||!data.events.some(e=>e.id===after)),"invalid ranking catalog");
+      });
+    },
     snapshot:()=>call("ranking_v1_api_snapshot",{},true,data=>{
       const config=validateConfig(data.config);
       need(["draft","open","resultWait","finalized"].includes(data.status)&&typeof data.predictionsPublic==="boolean"

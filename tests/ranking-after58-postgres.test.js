@@ -219,7 +219,7 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
     assert.equal(dataDigest(copy), initialData);
   }
   assert.deepEqual(inspect(restored, query), result);
-  await t.test("a separate cluster preserves private picks, scores and idempotent finalization", (t) => {
+  await t.test("a separate cluster preserves private picks, scores and idempotent finalization", async (t) => {
     const gate = execFileSync(process.execPath, ["scripts/verify-ranking-v1-release.cjs", "--sql"], { cwd: root, encoding: "utf8" });
     const ranking = JSON.parse(read("prototypes/ranking-v1/release-manifest.json"));
     const install = ranking.db_apply_order.flatMap(({ path }) => path.endsWith("/membership-integrity.sql")
@@ -232,6 +232,12 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
       for (const [category, check] of checks) assert.equal(check.ok, true, category);
       run(["BEGIN;", conflicts("PT409"), "ROLLBACK;"].join("\n"));
     };
+    await t.test("isolated catalog pages cover all member events and roll back", () => {
+      sql(["BEGIN;", inputs, read("tests/sql/ranking-v1-pages-candidate.sql"),
+        read("tests/sql/ranking-v1-pages-checks.sql"), "ROLLBACK;"].join("\n"));
+      verifyGate(sql);
+      assert.equal(dataDigest(sql), initialData);
+    });
     verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate });
     assert.equal(dataDigest(original), initialData);
     assert.equal(original("SELECT to_regnamespace('ranking_v1_private') IS NULL;"), "t");

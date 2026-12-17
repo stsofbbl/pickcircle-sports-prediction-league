@@ -9,6 +9,8 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
   if(storage===undefined){try{storage=root.ownerDocument.defaultView.sessionStorage;}catch(_){storage=null;}}
   const journal=createCreationJournal(storage);
   const controller=createRankingController({client}),doc=root.ownerDocument;
+  // Only keep boundaries and filters in memory. Going back always rechecks membership.
+  let pageTrail=[];
   let sportFilter="",showEventId=false;
   let context=null,epoch=0,busy=false,mode="catalog",pending=null,message="",panel=null,creationBlocked=false;
   function add(parent,tag,value){const e=doc.createElement(tag);if(value!==undefined)e.textContent=value;parent.append(e);return e;}
@@ -24,12 +26,20 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(!context||busy)return;
     const version=epoch;busy=true;message="";render();
     try{await operation(version);}
-    catch(_){if(current(version))message="操作結果を確認できません。再取得してください。";}
+    catch(_){
+      if(!current(version))return;
+      if(mode!=="catalog")message="操作結果を確認できません。再取得してください。";
+      else message=controller.getState().error==="denied_reload_required"
+        ?"クラブの所属・権限を確認してください。":"大会一覧を取得できませんでした。先頭から再取得してください。";
+    }
     finally{if(current(version)){busy=false;render();}}
   }
-  async function catalog(){
+  async function catalog(next=pageTrail,filter=sportFilter){
     mode="catalog";controller.select(scope());
-    await perform(async()=>{await controller.list();});
+    await perform(async version=>{
+      await controller.list(next.at(-1)?.after);
+      if(current(version)){pageTrail=next;sportFilter=filter;}
+    });
   }
   function selectEvent(id,ambiguous){
     if(!context||busy||pending?.id===id)return;
@@ -89,7 +99,15 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       journal.complete(context,request);pending=null;mode="event";
     });
   }
-  function renderCatalog(items){
+  function pageControls(list){
+    if(pageTrail.length)button(root,"前のページ","prev-page",()=>{void catalog(pageTrail.slice(0,-1),pageTrail.at(-1).previousSport);});
+    if(list.truncated){
+      // Use the unfiltered server boundary even if this sport has fewer matches.
+      const after=list.items.at(-1).eventId;
+      button(root,"次の100件","next-page",()=>{void catalog([...pageTrail,{after,previousSport:sportFilter}],"");});
+    }
+  }
+  function renderCatalog(items,paged){
     const codes=new Set(items.map(e=>e.sportType));
     if(!codes.has(sportFilter))sportFilter="";
     const counts=new Map();
@@ -105,14 +123,14 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       results.replaceChildren();
       for(const {event,label,key} of rows){
         if(sportFilter&&event.sportType!==sportFilter)continue;
-        const ambiguous=counts.get(key)>1;
+        const ambiguous=paged||counts.get(key)>1;
         const title=ambiguous?label+" / 大会ID："+event.eventId:label;
         button(results,title,"select-event",()=>selectEvent(event.eventId,ambiguous));
       }
       count.textContent=results.childElementCount+"件を表示（取得済み"+items.length+"件）";
     }
     if(codes.size>1){
-      const filter=add(add(root,"label","競技で絞り込む"),"select");
+      const filter=add(add(root,"label",paged?"このページを競技で絞り込む":"競技で絞り込む"),"select");
       filter.dataset.action="filter-sport";
       add(filter,"option","すべての競技").value="";
       for(const code of codes)add(filter,"option",sportLabel(code)).value=code;
@@ -157,19 +175,25 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       add(root,"p","未確認の大会作成があります。新規作成は停止しています。");
       button(root,"未確認の大会作成に戻る","resume-creation",showPending);
     }
-    button(root,"大会一覧を再取得","reload-catalog",()=>{void catalog();});
+    button(root,"大会一覧を先頭から再取得","reload-catalog",()=>{void catalog([],pageTrail.length?"":sportFilter);});
     const list=controller.getState().catalog;
-    if(!list){add(root,"p","大会一覧を取得してください。");return;}
-    if(list.truncated)add(root,"p","大会一覧は最大100件です。すべての大会を表示できていません。");
-    if(!list.items.length)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
+    if(!list)return;
+    const paged=pageTrail.length>0||list.truncated;
+    if(paged){
+      add(root,"p",(pageTrail.length+1)+"ページ目（1ページ最大100件）").setAttribute("role","status");
+      pageControls(list);
+    }
+    if(!list.items.length&&paged)add(root,"p","このページに大会はありません。");
+    if(!list.items.length&&!paged)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
     if(context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
     if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
-    renderCatalog(list.items.filter(e=>e.eventId!==pending?.id));
+    renderCatalog(list.items.filter(e=>e.eventId!==pending?.id),paged);
+    if(paged&&list.items.length>10)pageControls(list);
     if(context.canManage&&creationBlocked)add(root,"p","作成情報の保存領域を確認できないため、新規作成を停止しています。");
   }
   return Object.freeze({
     setContext(next){
-      sportFilter="";showEventId=false;
+      pageTrail=[];sportFilter="";showEventId=false;
       epoch++;busy=false;pending=null;message="";mode="catalog";creationBlocked=false;
       controller.select(null);context=next?{actorId:next.actorId,leagueId:next.leagueId,canManage:next.canManage===true}:null;
       if(context?.canManage){
@@ -179,7 +203,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       render();if(context&&!pending)return catalog();
     },
     getState:()=>controller.getState(),
-    dispose(){epoch++;context=null;pending=null;busy=false;controller.select(null);clear();}
+    dispose(){pageTrail=[];epoch++;context=null;pending=null;busy=false;controller.select(null);clear();}
   });
 }
 module.exports={mountRankingWorkspace};

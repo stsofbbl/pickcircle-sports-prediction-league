@@ -254,6 +254,56 @@ function fill(kind){
  await ws.setContext(null);
  check(!root.textContent.includes("New Cup"),"workspace logout retained draft");
  ws.dispose();
+ // A page is scoped to a club and fetched again when returning from an event.
+ const member={actorId,leagueId,canManage:false};
+ const rows=Array.from({length:201},(_,i)=>catalogRow({...existing,eventId:"p"+(100+i),name:"Cup "+i}));
+ rows[0].sport_type=rows[102].sport_type="soccer";
+ let delayPage=false,finishPage,denyPage=false;
+ const otherClub="00000000-0000-0000-0000-000000000020";
+ const pages=RankingFixture.mountRankingWorkspace(root,{client:{rpc:async(name,args)=>{
+   const base={actorId,leagueId:args.p_league_id};
+   if(name.endsWith("_snapshot"))return {data:{...existing,eventId:args.p_event_id,name:"Selected cup"}};
+   if(base.leagueId===otherClub)return {data:{...base,events:[],truncated:false}};
+   const more=name.endsWith("_more");
+   check(more||name.endsWith("_list"),"unexpected catalog call");
+   const start=more?rows.findIndex(e=>e.id===args.p_after)+1:0;
+   check(!more||start>0,"missing page cursor");
+   if(more&&denyPage)return {error:{code:"42501"}};
+   if(more&&delayPage)await new Promise(resolve=>finishPage=resolve);
+   return {data:{...base,events:rows.slice(start,start+100),truncated:start+100<rows.length}};
+ }}});
+ await pages.setContext(member);
+ async function turn(key,title){
+   const b=action(key);
+   check(b&&b.getBoundingClientRect().height>=44,"missing or small "+key);
+   b.click();await until(()=>!!action("select-event"));
+   check(events()[0].textContent.startsWith(title+" /"),"wrong first event "+title);
+ }
+ check(!action("prev-page"),"previous exposed on first page");
+ chooseSport("soccer");
+ check(events().length===1&&root.textContent.includes("このページを競技"),"sport filter not scoped to page");
+ await turn("next-page","Cup 100");
+ action("select-event").click();await until(()=>!!action("save"));
+ await turn("back-catalog","Cup 100");
+ await turn("next-page","Cup 200");
+ check(events().length===1&&!action("next-page"),"last page overrun");
+ await turn("prev-page","Cup 100");
+ await turn("prev-page","Cup 0");
+ check(filter().value==="soccer"&&events().length===1,"previous page sport not restored");
+ await turn("next-page","Cup 100");
+ rows.unshift({...rows[0],id:"p099",name:"Inserted"});
+ await turn("reload-catalog","Inserted");
+ check(!action("prev-page"),"refresh retained history");
+ denyPage=true;action("next-page").click();await until(()=>!!action("reload-catalog"));
+ check(!events().length&&!action("next-page")&&root.textContent.includes("所属"),"failed page retained data or hid access error");
+ denyPage=false;await turn("reload-catalog","Inserted");
+ delayPage=true;action("next-page").click();await until(()=>!!finishPage);
+ await pages.setContext({...member,leagueId:otherClub});
+ check(!events().length&&!action("prev-page"),"page leaked to another club");
+ await pages.setContext(member);finishPage();
+ await new Promise(resolve=>setTimeout(resolve,0));
+ check(events()[0].textContent.startsWith("Inserted /")&&!action("prev-page"),"stale page or cursor restored");
+ pages.dispose();
  // Verify the release flag, explicit opening and synchronous scope cleanup.
  const actualSection=document.getElementById("rankingV1Section"),actualButton=document.getElementById("rankingV1Open");
  let unexpected=0;
