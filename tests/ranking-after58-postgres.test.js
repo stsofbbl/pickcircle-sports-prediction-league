@@ -11,7 +11,54 @@ const baseline = read("prototypes/ranking-v1/preflight.sql");
 const fixture = read("tests/sql/ranking-v1-save-visibility-fixture.sql");
 const candidate = "supabase/release-candidates/koshien-official-integrity/";
 const manifest = JSON.parse(read(candidate + "release-manifest.json"));
+const conflictDir = "supabase/release-candidates/koshien-http-conflict/";
 const core = ["events", "predictions", "scores", "results", "players", "league_members"];
+
+// Reuse the exact conflict RPCs and assertions, but keep the ranking
+// fixture's events, players, membership checks and existing triggers.
+function conflictFixture() {
+  const source = read("tests/sql/koshien-conflict-fixture.sql");
+  function section(start, end) {
+    const first = source.indexOf(start);
+    const last = source.indexOf(end, first + 1);
+    assert.ok(first >= 0 && last > first, "review conflict fixture boundaries: " + start);
+    return source.slice(first, last);
+  }
+  return [
+    section("CREATE TABLE public.phase2_drafts", "CREATE FUNCTION public.is_league_admin"),
+    section("CREATE FUNCTION public.koshien_admin_result_revision", "INSERT INTO public.events"),
+    `INSERT INTO public.events(id,league_id,name,preset_type,status,rules,created_by,season)
+      VALUES ('conflict-event','00000000-0000-0000-0000-000000000010','Conflict','koshien','resultWait',
+        '{"approvalPolicy":"admin"}','00000000-0000-0000-0000-000000000001','2027');`,
+    // Use the existing synthetic owner's player ID in the draft order.
+    section("INSERT INTO public.phase2_drafts", "-- Full source")
+      .replace("00000000-0000-0000-0000-000000000011", "00000000-0000-0000-0000-000000000001"),
+    section("SET LOCAL check_function_bodies=off;", "CREATE TEMP TABLE baseline_functions"),
+    section("CREATE FUNCTION public.test_conflicts", "SET LOCAL request.jwt.claim.sub="),
+    "SET LOCAL check_function_bodies=on;",
+  ].join("\n");
+}
+
+function conflicts(code) {
+  return `SET LOCAL request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';
+    SET LOCAL ROLE authenticated;
+    SELECT public.test_conflicts('${code}');
+    RESET ROLE;`;
+}
+
+function verifyRestoredRpcs(sql) {
+  const gate = read(conflictDir + "preflight.sql").trim().replace(/;$/, "");
+  assert.equal(sql(`SELECT count(*) FROM (${gate}) g WHERE post_apply_ok AND NOT pre_apply_ok;`), "5");
+  sql([
+    "BEGIN;", conflicts("PT409"), read("tests/sql/ranking-after58-year-check.sql"),
+    // These reverse the three #58 candidates, not the initial migrations.
+    read(candidate + "rollback-schedule-year.sql"),
+    read(candidate + "rollback-import-identity.sql"),
+    read(candidate + "rollback-draft-open-permit.sql"),
+    read(conflictDir + "rollback.sql"), conflicts("40001"), "ROLLBACK;",
+  ].join("\n"));
+  sql(["BEGIN;", conflicts("PT409"), "ROLLBACK;"].join("\n"));
+}
 
 function dataDigest(sql) {
   return sql(core.map((table) =>
@@ -42,7 +89,7 @@ function inspect(sql, query, drift = "") {
 
 // pg_dump excludes temporary tables. Recreate only the fixture's case inputs
 // and old-event snapshot, then execute the same ranking checks as CI.
-function verifyRanking(sql) {
+function verifyRanking(sql, patched) {
   const inputs = fixture.match(/CREATE TEMP TABLE inputs AS[^;]+;\s*GRANT SELECT ON inputs TO authenticated;/)[0];
   const snapshot = fixture.match(/CREATE TEMP TABLE legacy_snapshot AS[^;]+;/)[0];
   const files = [
@@ -62,7 +109,9 @@ function verifyRanking(sql) {
   assert.ok(read(".github/workflows/yoso-tests.yml").includes(sequence), "review CI ranking test order");
   const results = sql([
     "BEGIN;", inputs, snapshot, "SET LOCAL request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';",
-    ...files.map(read),
+    ...files.flatMap((file) => patched && file === "prototypes/ranking-v1/management.sql"
+      ? [read(file), conflicts("PT409"), read("tests/sql/ranking-after58-year-check.sql")]
+      : [read(file)]),
   ].join("\n"));
   assert.equal(results.match(/^PASS:/gm)?.length, 5);
   assert.equal(sql("SELECT to_regnamespace('ranking_v1_private') IS NULL;"), "t");
@@ -72,15 +121,24 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
   if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL server binaries unavailable");
   const { sql, restoreCopy } = disposableDatabase(t);
   // Only the six shared tables have production-shaped definitions. Empty
-  // dependencies support the first five #58 inputs, not the schedule RPCs.
+  // dependencies cover the conflict and year guards, not the full tournament.
   sql(fixture + `
     CREATE ROLE service_role NOLOGIN;
     CREATE SCHEMA extensions;
-    CREATE TABLE public.matches(id uuid,event_id text);
+    CREATE TABLE public.matches(id uuid,event_id text,round_key text,match_no integer);
     CREATE TABLE public.external_match_imports(external_key text,source text,source_url text,
       normalized_payload jsonb,event_id text,imported_match_id uuid);
     CREATE TABLE public.teams(event_id text,start_round int);
     CREATE TABLE public.event_teams(event_id text,metadata jsonb);
+    ${conflictFixture()}
+    ${read("tests/sql/fixtures/koshien-schedule-production-functions.sql")}
+    REVOKE ALL ON FUNCTION public.sync_koshien_official_schedule(text,jsonb,text,timestamptz),
+      public.auto_sync_koshien_official_schedule(text,jsonb,text,timestamptz),
+      public.auto_sync_koshien_late_schedule(text,jsonb,text,timestamptz) FROM PUBLIC;
+    GRANT EXECUTE ON FUNCTION public.sync_koshien_official_schedule(text,jsonb,text,timestamptz)
+      TO authenticated,service_role;
+    GRANT EXECUTE ON FUNCTION public.auto_sync_koshien_official_schedule(text,jsonb,text,timestamptz),
+      public.auto_sync_koshien_late_schedule(text,jsonb,text,timestamptz) TO service_role;
     COMMIT;`);
   const before = inspect(sql, baseline);
   const initialData = dataDigest(sql);
@@ -90,8 +148,9 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
   const initialInventory = inventory(sql, baseline);
   assert.equal(inventory(original, baseline), initialInventory);
 
-  const changes = manifest.db_apply_order.slice(0, 5).map(({ path }) => read(path));
-  sql(["BEGIN;", ...changes, "COMMIT;"].join("\n"));
+  original(["BEGIN;", conflicts("40001"), "ROLLBACK;"].join("\n"));
+  const changes = manifest.db_apply_order.map(({ path }) => read(path));
+  sql(["BEGIN;", read(conflictDir + "apply.sql"), ...changes, conflicts("PT409"), "COMMIT;"].join("\n"));
   const after = inspect(sql, baseline);
   assert.equal(+after.constraints.observed, +before.constraints.observed + 1);
   assert.equal(+after.triggers.observed, +before.triggers.observed + 3);
@@ -99,6 +158,9 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
   assert.deepEqual(inspect(restored, baseline), after);
   assert.equal(dataDigest(restored), initialData);
   assert.equal(inventory(restored, baseline), inventory(sql, baseline));
+
+  verifyRestoredRpcs(restored);
+  assert.equal(dataDigest(restored), initialData);
 
   const query = execFileSync(process.execPath, ["scripts/ranking-preflight-after58.cjs"], { cwd: root, encoding: "utf8" });
   assert.equal(inventory(restored, query), initialInventory);
@@ -151,7 +213,7 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
   }
   for (const copy of [original, restored]) {
     assert.equal(copy("SET ROLE authenticated; SELECT row_security_active('public.predictions');"), "t");
-    verifyRanking(copy);
+    verifyRanking(copy, copy === restored);
     assert.equal(dataDigest(copy), initialData);
   }
   assert.deepEqual(inspect(restored, query), result);
