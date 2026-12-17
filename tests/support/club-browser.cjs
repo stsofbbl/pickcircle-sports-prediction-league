@@ -1,0 +1,188 @@
+// Two independent Chrome profiles share only the disposable database. No SDK,
+// remote scripts or real Auth sessions. Exercise the checked-out data service.
+const assert = require("node:assert/strict");
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const os = require("node:os");
+const path = require("node:path");
+const read = (file) => fs.readFileSync(path.join(__dirname, "../..", file), "utf8");
+const id = (n) => "00000000-0000-0000-0000-" + String(n).padStart(12, "0");
+const clubId = id(10);
+
+// Runs inside the fixture page, after data-service.js and before app.js.
+function installScenario({ user, owner, approve, loseResponse, width }) {
+  const errors = [];
+  window.addEventListener("error", (e) => errors.push(e.message));
+  window.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
+  async function send(name, args = {}) {
+    const response = await fetch("/rpc", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, args }),
+    });
+    if (!response.ok) throw Error("fixture failed: " + name);
+    return response.json();
+  }
+  window.YosoSupabase = { hasConfig: () => true, config: () => ({}), client: () => ({ rpc: send }) };
+  window.YosoDataService.auth = { currentUser: async () => user };
+
+  const button = (action) => document.querySelector('#settings [data-club-action="' + action + '"]:not(:disabled)');
+  const check = (value, message) => { if (!value) throw Error(message); };
+  async function waitFor(predicate, message) {
+    for (let i = 0; i < 200; i++) {
+      if (predicate()) return;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    throw Error(message);
+  }
+
+  window.addEventListener("load", async () => {
+    try {
+      await waitFor(() => !document.querySelector("#startupSplash"), "splash");
+      check(innerWidth === width, "wrong viewport");
+      if (owner) {
+        await waitFor(() => button("review"), "pending request");
+        document.querySelector('#settings [data-club-approve="' + approve + '"]').click();
+        await waitFor(() => !clubPathwayState.busy && !button("review"), "review completion");
+        check(clubPathwayState.message.includes(approve ? "承認しました" : "拒否しました"), "review outcome");
+      } else {
+        await waitFor(() => button("lookup-invite"), "invitation");
+        check(!button("request"), "unconfirmed invitation");
+        button("lookup-invite").click();
+        await waitFor(() => button("request"), "manual request");
+        button("request").click();
+        await waitFor(() => button("refresh-membership"), "pending membership");
+        check(new URL(location.href).searchParams.has("joinCode") === loseResponse, "lost receipt handling");
+        await send("run_owner");
+        button("refresh-membership").click();
+        await waitFor(() => !clubPathwayState.busy && !button("refresh-membership"), "membership refresh");
+        const result = document.querySelector("#settings [data-club-pathway-host]").innerText;
+        check(result.includes(approve ? "「Test」に参加しました" : "「Test」への参加申請は承認されませんでした"), "applicant outcome");
+        check(clubPathwayState.myClubs.length === Number(approve), "membership count");
+        check(document.documentElement.scrollWidth <= innerWidth, "page overflow");
+      }
+      check(!errors.length, "page exception");
+      await send("done", { result: "pass" });
+    } catch (error) {
+      await send("done", { result: error.message });
+    }
+  });
+}
+
+async function browse(chrome, scenario, rpc) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yoso-decision-"));
+  const routes = new Map();
+  const index = read("index.html");
+  const { width } = scenario;
+  const page = scenario.owner ? "/club" : "/club?joinCode=FIXTURE1";
+  // Linux desktop Chrome can enforce a minimum window width. Set the app viewport directly.
+  routes.set("/", `<!doctype html><iframe width="${width}" height="844" src="${page}#settings"></iframe>`);
+  routes.set("/club", index);
+  for (const [, file] of index.matchAll(/<script src="\.\/((?:js\/)?[\w-]+\.js)(?:\?[^"]*)?"/g)) {
+    let script = file.endsWith("config.js") ? "" : read(file);
+    if (file === "js/data-service.js") script += "\n;(" + installScenario.toString() + ")(" + JSON.stringify(scenario) + ");";
+    routes.set("/" + file, script);
+  }
+  routes.set("/styles.css", read("styles.css"));
+  const { promise, resolve, reject } = Promise.withResolvers();
+  const server = http.createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, origin);
+      assert.equal(req.headers.host, new URL(origin).host);
+      res.setHeader("Content-Security-Policy", "default-src 'none'; frame-src 'self'; connect-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'");
+      if (req.method === "POST" && url.pathname === "/rpc") {
+        assert.equal(req.headers.origin, origin);
+        let body = "";
+        for await (const part of req) body += part;
+        const { name, args } = JSON.parse(body);
+        if (name === "done") {
+          res.end("{}");
+          resolve(args.result);
+          return;
+        }
+        res.end(JSON.stringify(await rpc(name, args)));
+        return;
+      }
+      if (!routes.has(url.pathname)) return res.writeHead(404).end();
+      const type = ["/", "/club"].includes(url.pathname) ? "text/html" : url.pathname.endsWith(".css") ? "text/css" : "text/javascript";
+      res.setHeader("Content-Type", type + "; charset=utf-8");
+      res.end(routes.get(url.pathname));
+    } catch (error) {
+      reject(error);
+      res.writeHead(500).end();
+    }
+  });
+  await new Promise((resolve, reject) => server.once("error", reject).listen(0, "127.0.0.1", resolve));
+  const origin = "http://127.0.0.1:" + server.address().port;
+  const url = origin + "/";
+  const browser = spawn(chrome, [
+    "--headless", "--no-sandbox", "--disable-gpu", "--disable-background-networking", "--no-proxy-server",
+    "--user-data-dir=" + profile, "--window-size=800,900", url,
+  ], { stdio: "ignore" });
+  const closed = new Promise((finish) => browser.once("close", finish));
+  browser.once("error", reject);
+  const timer = setTimeout(() => reject(Error("Chrome scenario timeout")), scenario.owner ? 15000 : 40000);
+  try {
+    const result = await Promise.race([promise, closed.then(() => "browser exited")]);
+    assert.equal(result, "pass", scenario.owner ? "owner" : "applicant");
+  } finally {
+    clearTimeout(timer);
+    browser.kill();
+    const stop = setTimeout(() => browser.kill("SIGKILL"), 2000);
+    await closed;
+    clearTimeout(stop);
+    server.close();
+    fs.rmSync(profile, { force: true, recursive: true });
+  }
+}
+
+async function verifyClubDecision({ chrome, sql, approve, loseResponse, width }) {
+  const applicant = id(approve ? 2 : 3);
+  let requestId, reviewed = false;
+  async function visit(owner) {
+    const user = owner
+      ? { id: id(1), displayName: "Owner", clubRole: "owner" }
+      : { id: applicant, displayName: "Applicant", clubRole: "member" };
+    // Only fixed fixture SQL reaches psql. Never forward browser-provided SQL or identity.
+    function rows(call) {
+      return JSON.parse(sql(`SET ROLE authenticated; SET request.jwt.claim.sub='${user.id}';
+        SELECT coalesce(json_agg(r), '[]') FROM public.${call} r;`));
+    }
+    return browse(chrome, { owner, user, approve, loseResponse, width }, async (name, args) => {
+      if (name === "list_my_clubs") return { data: rows("list_my_clubs()") };
+      if (name === "list_my_club_join_requests") return { data: rows("list_my_club_join_requests()") };
+      if (owner && name === "list_pending_club_join_requests") {
+        assert.equal(args.p_league_id, clubId);
+        return { data: rows(`list_pending_club_join_requests('${clubId}')`) };
+      }
+      if (owner && name === "review_club_join_request") {
+        assert.ok(!reviewed && requestId);
+        assert.deepEqual(args, { p_request_id: requestId, p_approve: approve });
+        const data = rows(`review_club_join_request('${requestId}',${approve})`);
+        assert.equal(data[0].requester_id, applicant);
+        reviewed = true;
+        return { data };
+      }
+      assert.ok(!owner);
+      if (name === "lookup_club_invite") {
+        assert.equal(args.p_invite_code, "FIXTURE1");
+        return { data: rows("lookup_club_invite('FIXTURE1')") };
+      }
+      if (name === "request_club_join") {
+        assert.equal(args.p_league_id, clubId);
+        assert.ok(!requestId, "duplicate submission");
+        const data = rows(`request_club_join('${clubId}')`);
+        requestId = data[0].request_id;
+        assert.match(requestId, /^[0-9a-f-]{36}$/);
+        return loseResponse ? { error: { message: "response lost" } } : { data };
+      }
+      assert.equal(name, "run_owner");
+      assert.ok(requestId && !reviewed);
+      await visit(true);
+      return {};
+    });
+  }
+  await visit(false);
+  assert.ok(reviewed);
+}
+
+module.exports = { verifyClubDecision };
