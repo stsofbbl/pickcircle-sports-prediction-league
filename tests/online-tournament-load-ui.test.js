@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const source = fs.readFileSync(path.join(__dirname, "..", "app.js"), "utf8");
 
-function loadMarkupHarness(status, reason = "") {
+function loadMarkupHarness(status, reason = "", { localFormat = false } = {}) {
   const start = source.indexOf("function onlineTournamentLoadView()");
   const end = source.indexOf("\nfunction renderOnlineTournamentLoadSurfaces()", start);
   assert.ok(start >= 0 && end > start);
@@ -14,14 +14,19 @@ function loadMarkupHarness(status, reason = "") {
     isSupabaseAuthEnabled: () => true,
     currentAuthUser: () => ({ id: "user-1" }),
     activeClubRecord: () => ({ league_name: "新しいクラブ" }),
+    scopedLocalWorkspaceReady: () => localFormat,
+    baseTemplateId: (value) => value,
     onlineKoshienLoadState: { status, reason },
-    state: { leagueName: "端末内の古いクラブ" },
+    state: {
+      leagueName: "端末内の古いクラブ",
+      event: localFormat ? { id: "local-1", templateId: "rankingOdds" } : null,
+    },
     escapeHtml: (value) => String(value),
     escapeAttr: (value) => String(value),
   });
   vm.runInContext(source.slice(start, end), context);
   const view = context.onlineTournamentLoadView();
-  return { view, markup: context.onlineTournamentLoadMarkup(view) };
+  return { view, markup: view ? context.onlineTournamentLoadMarkup(view) : "" };
 }
 
 test("online loading state names the active club and hides local tournament content", () => {
@@ -45,4 +50,10 @@ test("load errors explicitly state that another local tournament is not displaye
 
   assert.match(markup, /端末内の別大会は表示していません/);
   assert.match(source, /await loadKoshienOnlineState\(\{ force: true \}\)/);
+});
+
+test("a verified actor-scoped local format remains available in the integration workspace", () => {
+  const { view } = loadMarkupHarness("error", "", { localFormat: true });
+
+  assert.equal(view, null);
 });
