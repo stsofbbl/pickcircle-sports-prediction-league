@@ -11,7 +11,7 @@ const id = (n) => "00000000-0000-0000-0000-" + String(n).padStart(12, "0");
 const clubId = id(10);
 
 // Runs inside the fixture page, after data-service.js and before app.js.
-function installScenario({ user, owner, approve, loseResponse, width }) {
+function installScenario({ user, owner, approve, loseResponse, width, clubName }) {
   const errors = [];
   window.addEventListener("error", (e) => errors.push(e.message));
   window.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
@@ -27,6 +27,27 @@ function installScenario({ user, owner, approve, loseResponse, width }) {
 
   const button = (action) => document.querySelector('#settings [data-club-action="' + action + '"]:not(:disabled)');
   const check = (value, message) => { if (!value) throw Error(message); };
+  // The app shell clips overflow, so document width alone misses offscreen controls.
+  function checkPanel(stage) {
+    const panel = document.querySelector("#settings [data-club-pathway-host]");
+    const box = panel.getBoundingClientRect();
+    check(box.width > 0 && box.left >= 0 && box.right <= innerWidth + 1,
+      stage + " outside viewport " + Math.round(box.right) + "/" + innerWidth);
+    check(panel.scrollWidth <= panel.clientWidth + 1, stage + " overflow " + panel.scrollWidth + "/" + panel.clientWidth);
+    for (const control of panel.querySelectorAll("button")) {
+      const rect = control.getBoundingClientRect();
+      check(!rect.width || (rect.left >= box.left - 1 && rect.right <= box.right + 1), stage + " outside panel");
+    }
+  }
+
+  function press(control) {
+    control.scrollIntoView({ behavior: "instant", block: "center" });
+    const rect = control.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2);
+    check(rect.width > 0 && rect.height > 0 && control.contains(hit), "unreachable " + control.dataset.clubAction);
+    control.click();
+  }
+
   async function waitFor(predicate, message) {
     for (let i = 0; i < 200; i++) {
       if (predicate()) return;
@@ -41,23 +62,27 @@ function installScenario({ user, owner, approve, loseResponse, width }) {
       check(innerWidth === width, "wrong viewport");
       if (owner) {
         await waitFor(() => button("review"), "pending request");
-        document.querySelector('#settings [data-club-approve="' + approve + '"]').click();
+        checkPanel("review");
+        press(document.querySelector('#settings [data-club-approve="' + approve + '"]'));
         await waitFor(() => !clubPathwayState.busy && !button("review"), "review completion");
         check(clubPathwayState.message.includes(approve ? "承認しました" : "拒否しました"), "review outcome");
       } else {
         await waitFor(() => button("lookup-invite"), "invitation");
         check(!button("request"), "unconfirmed invitation");
-        button("lookup-invite").click();
+        press(button("lookup-invite"));
         await waitFor(() => button("request"), "manual request");
-        button("request").click();
+        checkPanel("invite");
+        press(button("request"));
         await waitFor(() => button("refresh-membership"), "pending membership");
         check(new URL(location.href).searchParams.has("joinCode") === loseResponse, "lost receipt handling");
+        checkPanel("pending");
         await send("run_owner");
-        button("refresh-membership").click();
+        press(button("refresh-membership"));
         await waitFor(() => !clubPathwayState.busy && !button("refresh-membership"), "membership refresh");
         const result = document.querySelector("#settings [data-club-pathway-host]").innerText;
-        check(result.includes(approve ? "「Test」に参加しました" : "「Test」への参加申請は承認されませんでした"), "applicant outcome");
+        check(result.includes(approve ? `「${clubName}」に参加しました` : `「${clubName}」への参加申請は承認されませんでした`), "applicant outcome");
         check(clubPathwayState.myClubs.length === Number(approve), "membership count");
+        checkPanel("decision");
         check(document.documentElement.scrollWidth <= innerWidth, "page overflow");
       }
       check(!errors.length, "page exception");
@@ -137,6 +162,9 @@ async function browse(chrome, scenario, rpc) {
 }
 
 async function verifyClubDecision({ chrome, sql, approve, loseResponse, width }) {
+  // The club create/rename limit permits 80 characters without whitespace.
+  const clubName = sql("UPDATE public.leagues SET name=repeat('W',80) WHERE invite_code='FIXTURE1' RETURNING name;");
+  assert.equal(clubName.length, 80);
   const applicant = id(approve ? 2 : 3);
   let requestId, reviewed = false;
   async function visit(owner) {
@@ -148,7 +176,7 @@ async function verifyClubDecision({ chrome, sql, approve, loseResponse, width })
       return JSON.parse(sql(`SET ROLE authenticated; SET request.jwt.claim.sub='${user.id}';
         SELECT coalesce(json_agg(r), '[]') FROM public.${call} r;`));
     }
-    return browse(chrome, { owner, user, approve, loseResponse, width }, async (name, args) => {
+    return browse(chrome, { owner, user, approve, loseResponse, width, clubName }, async (name, args) => {
       if (name === "list_my_clubs") return { data: rows("list_my_clubs()") };
       if (name === "list_my_club_join_requests") return { data: rows("list_my_club_join_requests()") };
       if (owner && name === "list_pending_club_join_requests") {
