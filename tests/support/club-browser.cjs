@@ -85,6 +85,22 @@ function installScenario({ user, owner, approve, loseResponse, width, clubName }
         checkPanel("decision");
         check(document.documentElement.scrollWidth <= innerWidth, "page overflow");
       }
+      if (owner || approve) {
+        const checkName = (element, stage) => {
+          check(element?.textContent.includes(clubName), stage + " missing club name");
+          const box = element.getBoundingClientRect();
+          check(box.width > 0 && box.left >= 0 && box.right <= innerWidth + 1, stage + " outside viewport");
+          check(element.scrollWidth <= element.clientWidth + 1,
+            stage + " overflow " + element.scrollWidth + "/" + element.clientWidth);
+        };
+        for (const page of ["home", "active"]) {
+          document.querySelector(`[data-nav-page="${page}"]`).click();
+          await waitFor(() => document.querySelector(`#${page}.is-active`), page);
+          if (page === "home") checkName(document.querySelector("#homeClubLine"), "club heading");
+          // Measure the text grid, excluding the decorative glow outside the card.
+          checkName(document.querySelector(`#${page} .online-tournament-state .tournament-main`), page);
+        }
+      }
       check(!errors.length, "page exception");
       await send("done", { result: "pass" });
     } catch (error) {
