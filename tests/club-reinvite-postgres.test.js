@@ -30,6 +30,7 @@ const candidates = `SELECT prior FROM reinvite.candidates('${club}')`;
 const sent = (league) => `SELECT invitation FROM reinvite.owner_panel('${league}') WHERE invitation IS NOT NULL`;
 const receipt = (key) => `SELECT reinvite.receipt('${key}')`;
 const withdraw = (key) => `SELECT reinvite.cancel('${key}',true)`;
+const resumed = "SELECT state FROM reinvite.recipient_panel() ORDER BY state";
 const inbox = "SELECT invitation FROM reinvite.inbox()";
 const pending = `SELECT request_id FROM public.list_pending_club_join_requests('${club}')`;
 const remove = (user) => `SELECT public.remove_club_member('${club}','${user}')`;
@@ -200,22 +201,33 @@ test("club re-invitation on a disposable copy only", async (t) => {
     assert.equal(actor(db, member, membership), "");
     assert.equal(actor(db, member, history), next + ":pending\n" + prior + ":rejected");
     assert.equal(actor(db, owner, pending), next);
+    assert.equal(actor(db, member, resumed), "pending");
+    assert.equal(actor(db, owner, resumed), "");
+    assert.equal(actor(db, visitor, resumed), "");
+    db(`BEGIN; SET LOCAL ROLE anon; ${failingStatement(resumed, "42501")}; ROLLBACK;`);
     expectFailure(db, member, review(next, true));
     expectFailure(db, owner, issue(prior));
     expectFailure(db, owner, issue(next));
     assert.equal(await race(db, openSession, owner, review(next, true), "P0002"), "approved");
     assert.equal(actor(db, member, membership), "member");
+    assert.equal(actor(db, member, resumed), "approved");
     assert.equal(actor(db, member, history), next + ":approved\n" + prior + ":rejected");
     assert.equal(original(), snapshot);
     expectFailure(db, owner, issue(next));
 
     actor(db, owner, remove(member));
+    assert.equal(actor(db, member, resumed), "");
     expectFailure(db, member, request, "23505");
     assert.equal(actor(db, owner, candidates), next);
     const secondOffer = actor(db, owner, issue(next));
     const last = actor(db, member, accept(secondOffer));
     assert.equal(actor(db, owner, review(last, false)), "rejected");
     assert.equal(actor(db, member, membership), "");
+    assert.equal(actor(db, member, resumed), "rejected");
+    const fresh = actor(db, owner, issue(last));
+    assert.equal(actor(db, member, resumed), "invited");
+    actor(db, owner, withdraw(fresh));
+    assert.equal(actor(db, member, resumed), "");
     assert.equal(actor(db, member, history), last + ":rejected\n" + next + ":approved\n" + prior + ":rejected");
     assert.equal(original(), snapshot);
     assert.equal(sql("SELECT to_regnamespace('reinvite') IS NULL;"), "t");
@@ -228,9 +240,59 @@ test("mobile re-invitations use selected history, explicit consent and a separat
   if ((!chrome || !available) && !process.env.GITHUB_ACTIONS) return t.skip("Chrome or PostgreSQL unavailable");
   assert.ok(chrome && available);
   await t.test("switching clubs invalidates old lists, submissions and confirmations", () => verifySwitch(chrome));
+  await t.test("a new profile and reload recover only this account's current invitations and reviews", (t) => resumeFlow(t, chrome));
   await t.test("normal responses", (t) => mobileFlow(t, chrome, false));
   await t.test("lost responses and delayed commits", (t) => mobileFlow(t, chrome, true));
 });
+
+function twoClubFixture(t) {
+  const { sql, restoreCopy } = disposableDatabase(t);
+  installClubFixture(sql);
+  const db = restoreCopy(copyName);
+  const other = id(11);
+  db(`BEGIN;
+    ${apply}
+    INSERT INTO public.leagues(id,name,invite_code,created_by) VALUES ('${other}','Other','FIXTURE2','${visitor}');
+    INSERT INTO public.league_members(league_id,user_id,role) VALUES ('${other}','${visitor}','owner');
+    COMMIT;`);
+  const first = actor(db, member, request);
+  const second = actor(db, member, `SELECT request_id FROM public.request_club_join('${other}')`);
+  actor(db, owner, review(first, false));
+  actor(db, visitor, review(second, false));
+  return { db, other, first, second };
+}
+
+async function resumeFlow(t, chrome) {
+  const { db, first, second } = twoClubFixture(t);
+  const key = actor(db, owner, issue(first));
+  const otherKey = actor(db, visitor, issue(second));
+  const next = actor(db, member, accept(key));
+
+  async function resume(user, width, expected) {
+    let reads = 0;
+    await visit(chrome, { owner: false, action: "resume", width, expected }, (name, args) => {
+      assert.equal(name, "recipient_panel");
+      assert.deepEqual(args, {});
+      reads++;
+      return JSON.parse(actor(db, user, "SELECT coalesce(json_agg(r),'[]') FROM reinvite.recipient_panel() r"));
+    });
+    assert.equal(reads, 2, "new session and hard reload each read once");
+  }
+  await resume(member, 320, { Test: "承認待ち", Other: "申請期限" });
+  await resume(visitor, 390, {});
+  actor(db, owner, review(next, true));
+  const another = actor(db, member, accept(otherKey));
+  actor(db, visitor, review(another, false));
+  await resume(member, 390, { Test: "参加中", Other: "承認されませんでした" });
+  actor(db, owner, remove(member));
+  const fresh = actor(db, visitor, issue(another));
+  await resume(member, 320, { Other: "申請期限" });
+  actor(db, member, accept(fresh));
+  // Simulate loss of the superseding offer, e.g. by issuer FK cascade.
+  db(`DELETE FROM reinvite.offers WHERE id='${fresh}';`);
+  assert.equal(actor(db, member, resumed), "pending");
+  assert.equal(actor(db, owner, pending), "");
+}
 
 async function mobileFlow(t, chrome, loseReceipt) {
   const { sql, restoreCopy } = disposableDatabase(t);
@@ -288,7 +350,7 @@ async function mobileFlow(t, chrome, loseReceipt) {
     assert.match(key, /^[0-9a-f-]{36}$/);
     const action = user === member ? "accept" : "cancel";
     await visit(chrome, { owner: false, action, width, loseReceipt, target: "W".repeat(80) }, (name, args) => {
-      if (name === "inbox") return rows(user, "inbox()");
+      if (name === "recipient_panel") return rows(user, "recipient_panel()");
       assert.equal(args.key, key);
       if (name === "receipt") return actor(db, user, receipt(key));
       assert.equal(name, action);
@@ -311,19 +373,7 @@ async function mobileFlow(t, chrome, loseReceipt) {
 
 test("declining one club blocks only that invitation path for exactly 168 hours", (t) => {
   if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL server binaries unavailable");
-  const { sql, restoreCopy } = disposableDatabase(t);
-  installClubFixture(sql);
-  const db = restoreCopy(copyName);
-  const other = id(11);
-  db(`BEGIN;
-    ${apply}
-    INSERT INTO public.leagues(id,name,invite_code,created_by) VALUES ('${other}','Other','FIXTURE2','${visitor}');
-    INSERT INTO public.league_members(league_id,user_id,role) VALUES ('${other}','${visitor}','owner');
-    COMMIT;`);
-  const first = actor(db, member, request);
-  const second = actor(db, member, `SELECT request_id FROM public.request_club_join('${other}')`);
-  actor(db, owner, review(first, false));
-  actor(db, visitor, review(second, false));
+  const { db, other, first, second } = twoClubFixture(t);
   const otherCandidates = `SELECT prior FROM reinvite.candidates('${other}')`;
   assert.equal(actor(db, owner, candidates), first);
   assert.equal(actor(db, visitor, candidates), "");

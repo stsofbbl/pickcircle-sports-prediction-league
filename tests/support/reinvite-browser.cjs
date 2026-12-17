@@ -3,7 +3,7 @@ const { browseFixture, clubAppRoutes } = require("./club-browser.cjs");
 const { read } = require("./club-fixture.cjs");
 
 // Runs in an isolated profile. The server selects the role, never the page.
-async function exercise({ owner, action, width, target, loseReceipt, unresolved }) {
+async function exercise({ owner, action, width, target, loseReceipt, unresolved, expected: snapshot }) {
   async function send(name, args = {}) {
     const response = await fetch("/rpc", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, args }),
@@ -37,6 +37,20 @@ async function exercise({ owner, action, width, target, loseReceipt, unresolved 
     await ready();
     check(innerWidth === width && document.documentElement.scrollWidth <= width, "viewport");
     check(!root.querySelector("img"), "name interpreted as markup");
+    if (action === "resume") {
+      const cards = [...root.querySelectorAll("article")];
+      check(cards.length === Object.keys(snapshot).length, "other account or obsolete status");
+      if (!cards.length) check(root.innerText.includes("再招待や申請状況はありません"), "empty list or request failure");
+      for (const [name, detail] of Object.entries(snapshot)) {
+        const card = cards.find((item) => item.querySelector("strong").textContent === name);
+        check(card?.innerText.includes(detail), "missing current state");
+        const invited = detail === "申請期限";
+        check(card.querySelectorAll("button").length === (invited ? 2 : 0), "obsolete action");
+      }
+      check(!localStorage.length && !sessionStorage.length, "unexpected stored data");
+      if (performance.getEntriesByType("navigation")[0].type !== "reload") return location.reload();
+      return await send("done", { result: "pass" });
+    }
     if (action === "ambiguous") {
       check(root.querySelectorAll("article").length === 2, "ambiguous candidates missing");
       check(!root.querySelector('[data-action="offer"]'), "ambiguous candidate selectable");
@@ -52,7 +66,7 @@ async function exercise({ owner, action, width, target, loseReceipt, unresolved 
     press(confirm);
     confirm.click();
     await ready();
-    const expected = { offer: "再招待しました", accept: "承認待ち", cancel: "辞退しました", withdraw: "取り消しました" };
+    const expected = { offer: "再招待しました", accept: "参加申請を受け付けました", cancel: "辞退しました", withdraw: "取り消しました" };
     check(root.innerText.includes(loseReceipt ? "確認できません" : expected[action]), "unexpected result");
     if (loseReceipt) {
       check(!root.innerText.includes(expected[action]), "false success");
@@ -65,6 +79,8 @@ async function exercise({ owner, action, width, target, loseReceipt, unresolved 
     if (action === "offer") {
       check(remaining?.innerText.includes("送信済み") && remaining.innerText.includes("申請期限"), "missing outbox");
       check(remaining.querySelector('[data-action="withdraw"]') && !remaining.querySelector('[data-action="offer"]'), "wrong action");
+    } else if (action === "accept") {
+      check(remaining?.innerText.includes("承認待ち") && !remaining.querySelector("button"), "missing pending state");
     } else check(!remaining, "stale action");
     await send("done", { result: "pass" });
   } catch (error) {
@@ -84,7 +100,7 @@ async function visit(chrome, scenario, rpc) {
     if (name === scenario.action) writes++;
     return rpc(name, args);
   }, routes);
-  assert.equal(writes, scenario.action === "ambiguous" ? 0 : 1, "duplicate submission");
+  assert.equal(writes, ["ambiguous", "resume"].includes(scenario.action) ? 0 : 1, "duplicate submission");
 }
 
 // Use the app's actual club selection and scope invalidation, with no backend.
@@ -92,19 +108,40 @@ async function visit(chrome, scenario, rpc) {
 function switchScenario() {
   window.addEventListener("load", async () => {
     const root = document.body.appendChild(document.createElement("aside"));
-    const select = (league_id) => saveActiveClub({ league_id, league_name: league_id });
+    let clubSession;
+    function select(league_id) {
+      clubSession?.abort();
+      clubSession = new AbortController();
+      saveActiveClub({ league_id, league_name: league_id });
+    }
     const old = { prior: crypto.randomUUID(), display_name: "Old", reviewed_at: new Date(), invitation: null };
     const click = (action) => root.querySelector('[data-action="' + action + '"]').click();
     function mount(call) {
       const scope = captureOnlineKoshienScope();
-      return mountReinvite(root, { owner: true, call, isCurrent: () => isOnlineKoshienScopeCurrent(scope) });
+      return mountReinvite(root, { owner: true, call, signal: clubSession.signal, isCurrent: () => isOnlineKoshienScopeCurrent(scope) });
     }
     const check = (ok, message) => { if (!ok) throw Error(message); };
     let result = "pass";
     try {
+      const session = new AbortController();
+      await mountReinvite(root, { owner: true, signal: session.signal, call: () => [old] });
+      click("offer");
+      session.abort();
+      check(!root.textContent, "previous account still visible");
+      const stale = Promise.withResolvers();
+      const previous = mountReinvite(root, { owner: true, call: () => stale.promise });
+      await mountReinvite(root, { owner: false, call: () => [] });
+      stale.resolve([old]);
+      await previous;
+      check(!root.textContent.includes("Old"), "late account response");
+
       select("A");
       const read = Promise.withResolvers();
-      const loading = mount(() => read.promise);
+      // Also exercise generation checks alone if a host abort is delayed.
+      const scope = captureOnlineKoshienScope();
+      const loading = mountReinvite(root, {
+        owner: true, call: () => read.promise, isCurrent: () => isOnlineKoshienScopeCurrent(scope),
+      });
       select("B");
       select("A");
       read.resolve([old]);
@@ -128,8 +165,10 @@ function switchScenario() {
       calls.length = 0;
       await mount((name) => { calls.push(name); return [old]; });
       click("offer");
+      const previousConfirm = root.querySelector('[data-action="confirm"]');
       select("A");
-      click("confirm");
+      check(!root.textContent, "previous club still visible");
+      previousConfirm.click();
       check(calls.join() === "owner_panel", "old confirmation used");
       await mount(() => [{ ...old, display_name: "Current" }]);
       check(root.textContent.includes("Current") && !root.textContent.includes("Old"), "stale target");

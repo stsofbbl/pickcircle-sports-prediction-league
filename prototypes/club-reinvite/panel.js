@@ -1,6 +1,8 @@
 // Isolated UI rehearsal. The caller supplies a session-bound adapter for a
 // single club (owner) or the current account (recipient). No SDK or storage.
-function mountReinvite(root, { owner, call, isCurrent = () => true }) {
+// Abort the session signal when leaving the account or club.
+function mountReinvite(root, { owner, call, isCurrent = () => true, signal }) {
+  if (signal?.aborted || !isCurrent()) return Promise.resolve();
   function node(tag, text) {
     const el = document.createElement(tag);
     if (text !== undefined) el.textContent = text;
@@ -23,7 +25,7 @@ function mountReinvite(root, { owner, call, isCurrent = () => true }) {
     },
     accept: {
       verified: "申請の受付を確認しました。",
-      label: "参加を申請", confirm: "申請する", success: "申請しました。現在は承認待ちです。",
+      label: "参加を申請", confirm: "申請する", success: "参加申請を受け付けました。",
       explanation: "申請後は管理者の承認が必要です。",
     },
     cancel: {
@@ -36,7 +38,12 @@ function mountReinvite(root, { owner, call, isCurrent = () => true }) {
   status.setAttribute("role", "status");
   const list = node("div");
   const confirm = node("section");
-  const valid = () => root.isConnected && root.contains(list) && isCurrent();
+  const valid = () => root.isConnected && root.contains(list) && !signal?.aborted && isCurrent();
+  signal?.addEventListener("abort", () => {
+    if (!root.contains(list)) return;
+    root.replaceChildren();
+    root.removeAttribute("aria-busy");
+  }, { once: true });
   let busy = false;
   let unconfirmed;
   function button(action, label, handler) {
@@ -50,7 +57,7 @@ function mountReinvite(root, { owner, call, isCurrent = () => true }) {
   }
   const refresh = button("refresh", "更新", () => load());
   const header = node("header");
-  header.append(node("h2", owner ? "クラブに再招待" : "届いた再招待"), refresh);
+  header.append(node("h2", owner ? "クラブに再招待" : "再招待と申請状況"), refresh);
   root.replaceChildren(header, node("p", owner
     ? "審査日時と名前を確認して選んでください。招待の有効期間は7日間です。"
     : "参加を希望する場合は、期限までに申請してください。"), status, list, confirm);
@@ -69,31 +76,50 @@ function mountReinvite(root, { owner, call, isCurrent = () => true }) {
     back.focus();
   }
 
+  function timestamp(value) {
+    if (typeof value !== "string" && !(value instanceof Date)) throw Error("missing date");
+    return date.format(new Date(value)) + "（日本時間）";
+  }
+
+  function ownerChoice(row) {
+    if (!uuid.test(row.prior)) throw Error("invalid history");
+    const review = "前回の審査 " + timestamp(row.reviewed_at);
+    const sent = row.invitation !== null;
+    return {
+      name: row.display_name, key: sent ? row.invitation : row.prior, options: [sent ? "withdraw" : "offer"],
+      identityTime: review,
+      detail: sent ? "送信済み ・ " + review + " ・ 申請期限 " + timestamp(row.expires_at) : review,
+    };
+  }
+
+  function recipientChoice(row) {
+    const labels = { invited: "申請期限", pending: "承認待ち ・ 申請日時", approved: "参加中 ・ 承認日時", rejected: "承認されませんでした ・ 審査日時" };
+    if (!Object.hasOwn(labels, row.state)) throw Error("invalid state");
+    const invited = row.state === "invited";
+    if (!invited && row.invitation !== null) throw Error("unexpected invitation");
+    const detail = labels[row.state] + " " + timestamp(row.state_at);
+    return {
+      name: row.club_name, key: row.invitation, options: invited ? ["accept", "cancel"] : [],
+      identityTime: detail, detail,
+    };
+  }
+
   function render(rows) {
     if (!Array.isArray(rows)) throw Error("invalid list");
-    if (!rows.length) return list.replaceChildren(node("p", owner ? "再招待できる人はいません。" : "新しい招待はありません。"));
+    if (!rows.length) return list.replaceChildren(node("p", owner ? "再招待できる人はいません。" : "再招待や申請状況はありません。"));
     const counts = new Map();
     const choices = rows.map((row) => {
-      const name = owner ? row.display_name : row.club_name;
-      const sent = owner && row.invitation !== null;
-      const key = owner && !sent ? row.prior : row.invitation;
-      if (owner && !uuid.test(row.prior)) throw Error("invalid history");
-      const when = owner ? row.reviewed_at : row.expires_at;
-      if (typeof name !== "string" || !name.trim() || !uuid.test(key) || !when) throw Error("invalid row");
-      const detail = (owner ? "前回の審査 " : "申請期限 ") + date.format(new Date(when)) + "（日本時間）";
-      const identity = JSON.stringify([name.normalize("NFKC").trim().replace(/\s+/g, " "), detail]);
+      const choice = owner ? ownerChoice(row) : recipientChoice(row);
+      const { name, key, options, identityTime } = choice;
+      if (typeof name !== "string" || !name.trim() || (options.length && !uuid.test(key))) throw Error("invalid row");
+      const identity = JSON.stringify([name.normalize("NFKC").trim().replace(/\s+/g, " "), identityTime]);
       counts.set(identity, (counts.get(identity) || 0) + 1);
-      if (sent && !row.expires_at) throw Error("missing deadline");
-      const description = sent
-        ? "送信済み ・ " + detail + " ・ 申請期限 " + date.format(new Date(row.expires_at)) + "（日本時間）"
-        : detail;
-      const options = owner ? [sent ? "withdraw" : "offer"] : ["accept", "cancel"];
-      return { name, key, detail: description, identity, options };
+      return { ...choice, identity };
     });
     const cards = choices.map(({ name, key, detail, identity, options }) => {
       const card = node("article");
       card.append(node("strong", name), node("small", detail));
-      if (counts.get(identity) > 1) {
+      if (options.length && counts.get(identity) > 1) {
         card.append(node("p", "同じ名前と日時の候補があるため、ここでは選択できません。"));
         return card;
       }
@@ -139,7 +165,7 @@ function mountReinvite(root, { owner, call, isCurrent = () => true }) {
         if (!valid()) return;
         message = reconciliationMessage(decision === unconfirmed.action);
       }
-      const rows = await call(owner ? "owner_panel" : "inbox");
+      const rows = await call(owner ? "owner_panel" : "recipient_panel");
       if (!valid()) return;
       if (unconfirmed?.action === "offer") {
         message = reconciliationMessage(rows.some((row) => row.prior === unconfirmed.key && uuid.test(row.invitation)));

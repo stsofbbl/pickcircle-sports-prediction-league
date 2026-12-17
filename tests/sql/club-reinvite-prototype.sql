@@ -85,6 +85,27 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
     AND o.closed_at IS NULL AND o.expires_at>statement_timestamp()
 $$;
 
+-- Recipient account-wide snapshot for a fresh browser. A later offer
+-- supersedes the previous decision even after it expires or is withdrawn.
+-- Only actionable invitations carry an identifier.
+CREATE FUNCTION reinvite.recipient_panel()
+RETURNS TABLE(invitation uuid, club_name text, state text, state_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT i.invitation,i.club_name,'invited'::text AS state,i.expires_at AS state_at
+  FROM reinvite.inbox() i
+  UNION ALL
+  SELECT NULL::uuid,l.name,r.status,
+    CASE WHEN r.status='pending' THEN r.requested_at ELSE r.reviewed_at END
+  FROM public.league_join_requests r JOIN public.leagues l ON l.id=r.league_id
+  WHERE r.requester_id=auth.uid() AND r.previous_id IS NOT NULL
+    AND NOT EXISTS (SELECT FROM public.league_join_requests q WHERE q.previous_id=r.id)
+    AND NOT EXISTS (SELECT FROM reinvite.offers o WHERE o.prior_id=r.id)
+    AND (r.status<>'approved' OR EXISTS (
+      SELECT FROM public.league_members m WHERE m.league_id=r.league_id
+        AND m.user_id=r.requester_id AND m.membership_status='active'))
+  ORDER BY state_at DESC,club_name
+$$;
+
 -- One snapshot prevents showing the same decision as both selectable and sent.
 CREATE FUNCTION reinvite.owner_panel(club uuid)
 RETURNS TABLE(prior uuid, display_name text, reviewed_at timestamptz, invitation uuid, expires_at timestamptz)
@@ -158,5 +179,5 @@ REVOKE ALL ON ALL FUNCTIONS IN SCHEMA reinvite FROM PUBLIC, anon, authenticated;
 GRANT USAGE ON SCHEMA reinvite TO authenticated;
 GRANT EXECUTE ON FUNCTION reinvite.offer(uuid), reinvite.accept(uuid), reinvite.cancel(uuid,boolean),
   reinvite.receipt(uuid), reinvite.owner_panel(uuid),
-  reinvite.inbox(), reinvite.candidates(uuid) TO authenticated;
+  reinvite.inbox(), reinvite.recipient_panel(), reinvite.candidates(uuid) TO authenticated;
 END $fixture$;
