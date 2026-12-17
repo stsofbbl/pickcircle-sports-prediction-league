@@ -29,7 +29,7 @@ function harness({ clubs, requests }) {
     message: "Ownerの承認待ちです。",
     messageKind: "",
     myClubs: [],
-    myRequests: [{ request_status: "pending", league_name: "予想クラブ" }],
+    myRequests: [{ request_id: "r1", league_id: "club-1", request_status: "pending", league_name: "予想クラブ" }],
     pendingRequests: [],
   };
   const context = {
@@ -70,7 +70,7 @@ test("resume confirms an approved first membership and loads the club once", asy
   const club = { league_id: "club-1", league_name: "予想クラブ", membership_role: "member" };
   const h = harness({
     clubs: Promise.resolve([club]),
-    requests: Promise.resolve([{ request_status: "approved", league_name: club.league_name }]),
+    requests: Promise.resolve([{ request_id: "r1", league_id: "club-1", request_status: "approved", league_name: club.league_name }]),
   });
 
   assert.equal(await h.context.refreshPendingClubMembershipOnResume(), true);
@@ -91,7 +91,7 @@ test("resume discards a response after the signed-in user changes", async () => 
   const refresh = h.context.refreshPendingClubMembershipOnResume();
   h.setUserId("user-2");
   clubs.resolve([{ league_id: "club-1", league_name: "予想クラブ", membership_role: "member" }]);
-  requests.resolve([{ request_status: "approved", league_name: "予想クラブ" }]);
+  requests.resolve([{ request_id: "r1", league_id: "club-1", request_status: "approved", league_name: "予想クラブ" }]);
 
   assert.equal(await refresh, false);
   assert.equal(h.selectedClub(), null);
@@ -103,7 +103,7 @@ test("resume discards a response after the signed-in user changes", async () => 
 test("resume throttles repeated visibility checks while approval is still pending", async () => {
   const h = harness({
     clubs: Promise.resolve([]),
-    requests: Promise.resolve([{ request_status: "pending", league_name: "予想クラブ" }]),
+    requests: Promise.resolve([{ request_id: "r1", league_id: "club-1", request_status: "pending", league_name: "予想クラブ" }]),
   });
 
   assert.equal(await h.context.refreshPendingClubMembershipOnResume(), true);
@@ -124,4 +124,15 @@ test("resume keeps the pending state when the network check fails", async () => 
   assert.equal(h.renders(), 0);
   assert.equal(h.pathwayRenders(), 0);
   assert.equal(h.pathway.message, "Ownerの承認待ちです。");
+});
+
+test("resume discards incomplete history and responses racing a manual action", async () => {
+  for (const busy of [false, true]) {
+    const h = harness({ clubs: [], requests: busy ? [] : [{ request_status: "pending", league_id: "club-1" }] });
+    const original = h.pathway.myRequests;
+    const refresh = h.context.refreshPendingClubMembershipOnResume();
+    h.pathway.busy = busy;
+    assert.equal(await refresh, false);
+    assert.equal(h.pathway.myRequests, original);
+  }
 });
