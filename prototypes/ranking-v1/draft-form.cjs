@@ -5,9 +5,14 @@ const sports=new Map([
  ["baseball","野球"],["soccer","サッカー"],["basketball","バスケットボール"],
  ["boxing","ボクシング"],["combat","格闘技"],["mma","総合格闘技"],
 ]);
+function sportLabel(code){
+ return sports.has(code)?sports.get(code)+"（"+code+"）":code;
+}
 const validSport=code=>typeof code==="string"&&/^[a-z][a-z0-9_-]{0,31}$/.test(code);
+// PostgreSQL char_length counts code points. Native maxlength counts UTF-16 units.
+const tooLong=name=>name.length>240||[...name].length>120;
 function normalizeDraft({name,sportType,deadline,candidates}){
- if(typeof name!=="string"||name.trim()!==name||name.length<1||name.length>120||/[\u0000-\u001f\u007f]/.test(name))throw Error("invalid name");
+ if(typeof name!=="string"||name.trim()!==name||name.length<1||tooLong(name)||/[\u0000-\u001f\u007f]/.test(name))throw Error("invalid name");
  if(!validSport(sportType))throw Error("invalid sport");
  if(typeof deadline!=="string"||!/(?:Z|[+-]\d{2}:\d{2})$/i.test(deadline)||!Number.isFinite(Date.parse(deadline)))throw Error("explicit timezone required");
  return {name,sportType,deadline:new Date(deadline).toISOString(),config:validateConfig({version:1,candidates})};
@@ -42,7 +47,7 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
  function input(target,label,key,value,type="text"){
   const l=add(target,"label",label),e=add(l,"input");e.dataset.draftField=key;e.type=type;e.value=value;e.required=true;return e;
  }
- const name=input(form,"大会名","name",initial?.name||"");name.maxLength=120;
+ const name=input(form,"大会名","name",initial?.name||"");name.maxLength=240;
  const sport=add(add(form,"label","競技"),"select");sport.dataset.draftField="sport";
  for(const [code,label] of sports)add(sport,"option",label).value=code;
  add(sport,"option","その他（コードを指定）").value="";
@@ -77,6 +82,9 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
   append.disabled=rows.length>=128;rows.forEach(x=>{x.remove.disabled=rows.length<=4;});
   custom.disabled=Boolean(sport.value);
   custom.parentElement.style.display=custom.disabled?"none":"";
+  if(tooLong(name.value)){
+   save.disabled=true;status.textContent="大会名は120文字以内で入力してください。";return null;
+  }
   if(!validSport(sportCode())){
    save.disabled=true;status.textContent="競技コードは半角英小文字で始め、英小文字・数字・ハイフン・アンダースコアの32文字以内で入力してください。";return null;
   }
@@ -99,4 +107,4 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
  });
  update();return form;
 }
-module.exports={normalizeDraft,multiplierTenths,toJstLocal,fromJstLocal,mountDraftForm};
+module.exports={sportLabel,normalizeDraft,multiplierTenths,toJstLocal,fromJstLocal,mountDraftForm};

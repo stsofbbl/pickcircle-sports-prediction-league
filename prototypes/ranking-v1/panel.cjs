@@ -1,6 +1,7 @@
 // REVIEW PROTOTYPE ONLY. A small DOM panel, deliberately not wired to app.js.
 "use strict";
-const {mountDraftForm}=require("./draft-form.cjs");
+const {deadlineLabel}=require("./view-model.cjs");
+const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const messages={
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
@@ -10,7 +11,7 @@ const messages={
   snapshot_capacity_exceeded:"公開予想が表示上限（200件）を超えています。この大会の表示・操作はできません。管理者にご相談ください。",
   load_failed:"データを取得できませんでした。再取得してください。"
 };
-function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUUID()}={}){
+function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUUID(),showEventId=false}={}){
   const doc=root.ownerDocument;
   let disposed=false,renderEpoch=0,editReview=null;
   const element=(tag,value)=>{const e=doc.createElement(tag);if(value!==undefined)e.textContent=String(value);return e;};
@@ -83,10 +84,13 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     status.setAttribute("role","status");
     button(root,"再取得","refresh",()=>controller.refresh(),busy);
     if(!v){add(root,"p","大会情報を取得してください。");return;}
-    add(root,"h2",v.name);add(root,"p",v.statusLabel);
+    // A fresh draft review may reflect edits made since the last snapshot.
+    const event=state.review?.kind==="draft"?state.review:v;
+    add(root,"h2",event.name);add(root,"p",v.statusLabel+" / "+sportLabel(event.sportType));
+    if(showEventId)add(root,"p","大会ID："+v.eventId);
     const deadline=add(root,"p");
-    const time=add(deadline,"time",new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Tokyo"}).format(new Date(v.deadline))+"（日本時間）");
-    deadline.prepend("締切：");time.dateTime=v.deadline;
+    const time=add(deadline,"time",deadlineLabel(event.deadline));
+    deadline.prepend("締切：");time.dateTime=event.deadline;
     if(v.actions.save||v.actions.open)add(root,"p","予想の受付は先着200人です。提出済みの予想は締切まで変更できます。");
     if(v.actions.save){
       add(root,"h3","あなたの予想");
@@ -100,7 +104,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
       if(state.review?.kind==="draft"){
         const review=add(root,"section");add(review,"h3","受付開始前の確認");
         const reviewedTime=new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"medium",timeZone:"Asia/Tokyo"}).format(new Date(state.review.deadline));
-        add(review,"p",state.review.name+" / "+state.review.sportType+" / "+reviewedTime+"（日本時間）");
+        add(review,"p",state.review.name+" / "+sportLabel(state.review.sportType)+" / "+reviewedTime+"（日本時間）");
         const ol=add(review,"ol");state.review.config.candidates.forEach(c=>add(ol,"li",c.label+" ×"+c.multiplierTenths/10));
         if(editReview&&!busy){
           mountDraftForm(review,{initial:state.review,newId,active:()=>epoch===renderEpoch&&!disposed,

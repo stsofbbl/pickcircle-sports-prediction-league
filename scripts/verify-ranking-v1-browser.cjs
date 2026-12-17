@@ -58,8 +58,14 @@ function fill(kind){
  snapshot={...snapshot,sportType:"custom-cup_9",status:"draft",canManage:true,canSubmit:false,deadline:draftDeadline};
  controller.select(scope);await panel.refresh();
  check(action("review-draft")&&root.textContent.includes("先着200人"),"draft review or capacity notice missing");
+ snapshot={...snapshot,name:"大".repeat(119)+"🏆",sportType:"mma"};
+ action("review-draft").click();await idle();
+ check(root.querySelector("h2").textContent==="大".repeat(119)+"🏆"&&root.textContent.includes("総合格闘技（mma）")&&!root.textContent.includes("custom-cup_9"),"stale draft title or sport");
+ snapshot={...snapshot,sportType:"custom-cup_9"};
+ await panel.refresh();
  action("review-draft").click();await idle();
  check(action("edit-draft")&&action("open"),"review controls missing");
+ check(action("open").parentElement.textContent.includes("custom-cup_9"),"unknown sport lost at review");
  const oldOpen=action("open");
  action("edit-draft").click();await idle();
  check(!action("open"),"open exposed while editing");
@@ -110,7 +116,7 @@ function fill(kind){
  check(!action("save")&&action("review-result"),"closed manager controls invalid");
  fill("result");action("review-result").click();await idle();
  check(action("finalize")&&!calls.some(c=>c.name.endsWith("_finalize")),"review automatically finalized");
- check(root.textContent.includes("確定する公式結果"),"review missing");
+ check(root.textContent.includes("確定する公式結果")&&root.textContent.includes("野球（baseball）"),"result review missing sport");
  action("finalize").click();await idle();
  check(calls.filter(c=>c.name.endsWith("_finalize")).length===1,"finalize count");
  check(root.textContent.includes("1位 player 25pt"),"server ranking not displayed");
@@ -138,6 +144,7 @@ function fill(kind){
     status:"draft",canManage:true,canSubmit:false,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
    return {data:{...created,revision:rev,recovered:true}};
   }
+  if(name.endsWith("_snapshot")&&args.p_event_id==="same-name-event")return {data:{...existing,eventId:args.p_event_id}};
   if(name.endsWith("_snapshot"))return args.p_event_id===existing.eventId?{data:existing}:created?{data:created}:{error:{code:"42501"}};
   throw Error("unexpected workspace RPC "+name);
  }}};
@@ -149,6 +156,29 @@ function fill(kind){
  const catalogButtons=[...root.querySelectorAll('[data-action="select-event"]')];
  check(catalogButtons.length===100&&(action("new-draft").compareDocumentPosition(catalogButtons[0])&Node.DOCUMENT_POSITION_FOLLOWING),"creation hidden behind long catalog");
  check(catalogButtons[0].textContent.includes("baseball")&&catalogButtons[0].textContent.includes("2027/01/01")&&catalogButtons[1].textContent.includes("soccer")&&catalogButtons[1].textContent.includes("2027/01/02")&&catalogButtons[1].textContent.includes("日本時間"),"same-name events not distinguishable by sport and deadline");
+ check(catalogButtons[0].textContent.includes("野球（baseball）")&&catalogButtons[1].textContent.includes("サッカー（soccer）"),"missing Japanese sport");
+ const sameName={...existing,eventId:"same-name-event"};
+ catalogExtras=[catalogRow(sameName),catalogRow({...existing,eventId:"custom",sportType:"floorball-7"})];
+ await ws.setContext({actorId,leagueId,canManage:true});
+ const events=()=>[...root.querySelectorAll('[data-action="select-event"]')];
+ check(events()[0].textContent.includes(existing.eventId)&&events()[1].textContent.includes(sameName.eventId),"identical events ambiguous");
+ const filter=()=>root.querySelector('[data-action="filter-sport"]');
+ const beforeFilter=wsCalls.length;
+ function chooseSport(key){filter().value=key;filter().dispatchEvent(new Event("change"));}
+ chooseSport("floorball-7");
+ check(events().length===1&&events()[0].textContent.includes("floorball-7"),"custom sport missing");
+ chooseSport("baseball");
+ check(events().length===2&&wsCalls.length===beforeFilter,"filter reloaded catalog");
+ events()[1].click();await until(()=>!!action("save"));
+ check(wsCalls.at(-1).args.p_event_id===sameName.eventId&&root.textContent.includes(sameName.eventId)&&root.textContent.includes("野球（baseball）"),"wrong event context");
+ action("back-catalog").click();await until(()=>!!filter());
+ check(filter().value==="baseball"&&events().length===2,"filter lost on back");
+ await ws.setContext({actorId,leagueId,canManage:true});
+ check(!filter().value&&events().length===3,"filter leaked across contexts");
+ chooseSport("floorball-7");
+ catalogExtras=[catalogRow(sameName)];
+ action("reload-catalog").click();await until(()=>!!action("select-event"));
+ check(!filter()&&events().length===2,"missing filter option hid the remaining events");
  catalogExtras=[];await ws.setContext({actorId,leagueId,canManage:true});
  action("new-draft").click();
  function change(field,value){field.value=value;field.dispatchEvent(new Event("input",{bubbles:true}));}
@@ -165,6 +195,12 @@ function fill(kind){
  change(nativeDeadline,localMinute(futureInstant));
  check(nativeDeadline.value===localMinute(futureInstant),"native deadline value lost");
  check(!action("create-draft").disabled,"complete creation disabled");
+ const createName=root.querySelector('[data-draft-field="name"]');
+ change(createName,"🏆".repeat(120));
+ check(createName.maxLength>=240&&!action("create-draft").disabled,"120 supplementary characters rejected");
+ change(createName,"大".repeat(120)+"🏆");
+ check(action("create-draft").disabled&&root.textContent.includes("120文字"),"overlong name accepted");
+ change(createName,"New Cup");
  const sport=root.querySelector('select[data-draft-field="sport"]');
  const code=root.querySelector('[data-draft-field="custom-sport"]');
  check(sport?.value==="baseball"&&code.disabled,"default sport or custom control");
@@ -193,6 +229,7 @@ function fill(kind){
  await ws.setContext({actorId,leagueId,canManage:true});
  check(action("verify-creation")&&root.textContent.includes(savedId),"reload did not restore exact ID");
  check(!action("retry-creation"),"restored pending allowed retry before read");
+ check(root.textContent.includes("サッカー（soccer）")&&root.textContent.includes("日本時間"),"missing pending event context");
  const journalKey="yoso:ranking-v1:pending:"+actorId+":"+leagueId,unchangedJournal=sessionStorage.getItem(journalKey);
  action("browse-existing").click();await until(()=>!!action("select-event"));
  check(!action("new-draft")&&action("resume-creation"),"pending catalog allowed new creation");

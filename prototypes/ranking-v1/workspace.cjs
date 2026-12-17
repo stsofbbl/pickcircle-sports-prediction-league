@@ -2,12 +2,14 @@
 "use strict";
 const {createRankingController}=require("./controller.cjs");
 const {mountRankingPanel}=require("./panel.cjs");
-const {mountDraftForm}=require("./draft-form.cjs");
+const {deadlineLabel}=require("./view-model.cjs");
+const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const {createCreationJournal}=require("./creation-journal.cjs");
 function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUUID(),storage}){
   if(storage===undefined){try{storage=root.ownerDocument.defaultView.sessionStorage;}catch(_){storage=null;}}
   const journal=createCreationJournal(storage);
   const controller=createRankingController({client}),doc=root.ownerDocument;
+  let sportFilter="",showEventId=false;
   let context=null,epoch=0,busy=false,mode="catalog",pending=null,message="",panel=null,creationBlocked=false;
   function add(parent,tag,value){const e=doc.createElement(tag);if(value!==undefined)e.textContent=value;parent.append(e);return e;}
   function button(parent,label,action,fn){
@@ -29,8 +31,9 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     mode="catalog";controller.select(scope());
     await perform(async()=>{await controller.list();});
   }
-  function selectEvent(id){
+  function selectEvent(id,ambiguous){
     if(!context||busy||pending?.id===id)return;
+    showEventId=ambiguous;
     mode="event";controller.select(scope(id));
     void perform(async()=>{await controller.refresh();});
   }
@@ -45,6 +48,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     let request;
     try{request={...journal.save(context,{version:1,id:newId(),input}),checked:false};}
     catch(_){creationBlocked=true;message="作成情報を安全に保持できません。大会作成を停止しました。";mode="catalog";render();return;}
+    showEventId=false;
     pending=request;controller.select(scope(request.id));mode="pending";
     void perform(async version=>{
       await controller.createDraft(request.input);
@@ -54,6 +58,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
   }
   function showPending(){
     if(!pending||!context||busy||controller.getState().busy)return;
+    showEventId=false;
     mode="pending";pending.checked=false;controller.select(scope(pending.id));render();
   }
   function verifyPending(){
@@ -84,6 +89,42 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       journal.complete(context,request);pending=null;mode="event";
     });
   }
+  function renderCatalog(items){
+    const codes=new Set(items.map(e=>e.sportType));
+    if(!codes.has(sportFilter))sportFilter="";
+    const counts=new Map();
+    const rows=items.map(event=>{
+      const label=event.name+" / "+event.statusLabel+" / "+sportLabel(event.sportType)+" / 締切："+deadlineLabel(event.deadline);
+      const key=label.normalize("NFKC").trim().replace(/\s+/g," ");
+      counts.set(key,(counts.get(key)||0)+1);
+      return {event,label,key};
+    });
+    const count=doc.createElement("p"),results=doc.createElement("div");
+    count.setAttribute("role","status");
+    function display(){
+      results.replaceChildren();
+      for(const {event,label,key} of rows){
+        if(sportFilter&&event.sportType!==sportFilter)continue;
+        const ambiguous=counts.get(key)>1;
+        const title=ambiguous?label+" / 大会ID："+event.eventId:label;
+        button(results,title,"select-event",()=>selectEvent(event.eventId,ambiguous));
+      }
+      count.textContent=results.childElementCount+"件を表示（取得済み"+items.length+"件）";
+    }
+    if(codes.size>1){
+      const filter=add(add(root,"label","競技で絞り込む"),"select");
+      filter.dataset.action="filter-sport";
+      add(filter,"option","すべての競技").value="";
+      for(const code of codes)add(filter,"option",sportLabel(code)).value=code;
+      filter.value=sportFilter;
+      filter.addEventListener("change",()=>{
+        if(!root.contains(filter)||busy)return;
+        sportFilter=filter.value;display();
+      });
+      root.append(count);
+    }
+    root.append(results);display();
+  }
   function render(){
     clear();
     if(!context){add(root,"p","クラブを選択してください。");return;}
@@ -91,6 +132,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(busy){add(root,"p","通信中…");return;}
     if(mode==="pending"){
       add(root,"h2","大会作成の確認");add(root,"p",pending.input.name);
+      add(root,"p",sportLabel(pending.input.sportType)+" / 締切："+deadlineLabel(pending.input.deadline));
       add(root,"p","作成ID："+pending.id);
       button(root,"同じ大会を再取得","verify-creation",verifyPending);
       if(pending.checked)button(root,"同じID・内容で再試行","retry-creation",retryPending);
@@ -101,7 +143,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(mode==="event"){
       if(pending)button(root,"未確認の大会作成に戻る","resume-creation",showPending);
       button(root,"大会一覧に戻る","back-catalog",()=>{if(!controller.getState().busy)void catalog();});
-      const child=add(root,"section");panel=mountRankingPanel(child,controller,{newId});return;
+      const child=add(root,"section");panel=mountRankingPanel(child,controller,{newId,showEventId});return;
     }
     if(mode==="create"){
       add(root,"h2","新規大会");
@@ -122,16 +164,12 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(!list.items.length)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
     if(context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
     if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
-    const deadlineFormat=new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Tokyo"});
-    for(const e of list.items){
-      if(e.eventId===pending?.id)continue;
-      const deadline=deadlineFormat.format(new Date(e.deadline));
-      button(root,e.name+" / "+e.statusLabel+" / "+e.sportType+" / 締切："+deadline+"（日本時間）","select-event",()=>selectEvent(e.eventId));
-    }
+    renderCatalog(list.items.filter(e=>e.eventId!==pending?.id));
     if(context.canManage&&creationBlocked)add(root,"p","作成情報の保存領域を確認できないため、新規作成を停止しています。");
   }
   return Object.freeze({
     setContext(next){
+      sportFilter="";showEventId=false;
       epoch++;busy=false;pending=null;message="";mode="catalog";creationBlocked=false;
       controller.select(null);context=next?{actorId:next.actorId,leagueId:next.leagueId,canManage:next.canManage===true}:null;
       if(context?.canManage){

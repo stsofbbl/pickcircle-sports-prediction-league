@@ -28,17 +28,21 @@ function createRankingApi({client,getScope}){
     check(data);
     return data;
   }
-  function draftArgs({name,sportType,deadline,config}){
-    need(typeof name==="string"&&name.trim()===name&&name.length>=1&&name.length<=120&&!/[\u0000-\u001f\u007f]/.test(name),"invalid tournament name");
+  function validateDraftDetails({name,sportType,deadline}){
+    need(typeof name==="string"&&name.trim()===name&&name.length>=1&&name.length<=240&&[...name].length<=120&&!/[\u0000-\u001f\u007f]/.test(name),"invalid tournament name");
     need(typeof sportType==="string"&&/^[a-z][a-z0-9_-]{0,31}$/.test(sportType),"invalid sport type");
     need(typeof deadline==="string"&&/(?:Z|[+-]\d{2}:\d{2})$/i.test(deadline)&&Number.isFinite(Date.parse(deadline)),"invalid deadline");
+  }
+  function draftArgs(input){
+    validateDraftDetails(input);
+    const {name,sportType,deadline,config}=input;
     return {p_name:name,p_sport:sportType,p_deadline:new Date(deadline).toISOString(),p_config:validateConfig(config)};
   }
   function managementCheck(data,status,args){
     need(data.status===status&&typeof data.revision==="string"&&REV.test(data.revision)&&typeof data.recovered==="boolean","invalid management response");
-    validateConfig(data.config);
+    const config=validateConfig(data.config);
     if(args)need(data.name===args.p_name&&data.sportType===args.p_sport&&Date.parse(data.deadline)===Date.parse(args.p_deadline)
-      &&JSON.stringify(validateConfig(data.config))===JSON.stringify(args.p_config),"draft response mismatch");
+      &&JSON.stringify(config)===JSON.stringify(args.p_config),"draft response mismatch");
   }
   return Object.freeze({
     createDraft:input=>{
@@ -47,7 +51,11 @@ function createRankingApi({client,getScope}){
       const args=draftArgs(input);
       return call("ranking_v1_api_create_draft",args,true,data=>managementCheck(data,"draft",args));
     },
-    draftReview:()=>call("ranking_v1_api_draft_review",{},true,data=>managementCheck(data,"draft")),
+    draftReview:()=>call("ranking_v1_api_draft_review",{},true,data=>{
+      managementCheck(data,"draft");
+      // Opening uses this independently fetched review, not the earlier catalog row.
+      validateDraftDetails(data);
+    }),
     editDraft:(revision,input)=>{
       need(typeof revision==="string"&&REV.test(revision),"invalid ranking revision");
       const args=draftArgs(input);

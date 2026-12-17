@@ -6,6 +6,10 @@ const statuses=["draft","open","resultWait","finalized"];
 const names={draft:"準備中",open:"予想受付中",resultWait:"結果待ち",finalized:"結果確定"};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const text=(s,max=120)=>typeof s==="string"&&s.length>0&&s.length<=max;
+const deadlineFormat=new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Tokyo"});
+function deadlineLabel(instant){
+  return deadlineFormat.format(new Date(instant))+"（日本時間）";
+}
 function eventFields(id,name,sportType,status,deadline){
   need(text(id,128)&&text(name,240)&&text(sportType,32)&&statuses.includes(status)
     &&typeof deadline==="string"&&Number.isFinite(Date.parse(deadline)),"invalid event display");
@@ -76,4 +80,4 @@ function snapshotView(s){
     actions:{save:s.canSubmit,edit:s.canManage&&s.status==="draft",open:s.canManage&&s.status==="draft",
       close:s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:s.canManage&&s.status==="resultWait"&&published.length>0}};
 }
-module.exports={catalogView,snapshotView};
+module.exports={catalogView,snapshotView,deadlineLabel};

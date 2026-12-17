@@ -108,17 +108,21 @@ function createRankingApi({client,getScope}){
     check(data);
     return data;
   }
-  function draftArgs({name,sportType,deadline,config}){
-    need(typeof name==="string"&&name.trim()===name&&name.length>=1&&name.length<=120&&!/[\u0000-\u001f\u007f]/.test(name),"invalid tournament name");
+  function validateDraftDetails({name,sportType,deadline}){
+    need(typeof name==="string"&&name.trim()===name&&name.length>=1&&name.length<=240&&[...name].length<=120&&!/[\u0000-\u001f\u007f]/.test(name),"invalid tournament name");
     need(typeof sportType==="string"&&/^[a-z][a-z0-9_-]{0,31}$/.test(sportType),"invalid sport type");
     need(typeof deadline==="string"&&/(?:Z|[+-]\d{2}:\d{2})$/i.test(deadline)&&Number.isFinite(Date.parse(deadline)),"invalid deadline");
+  }
+  function draftArgs(input){
+    validateDraftDetails(input);
+    const {name,sportType,deadline,config}=input;
     return {p_name:name,p_sport:sportType,p_deadline:new Date(deadline).toISOString(),p_config:validateConfig(config)};
   }
   function managementCheck(data,status,args){
     need(data.status===status&&typeof data.revision==="string"&&REV.test(data.revision)&&typeof data.recovered==="boolean","invalid management response");
-    validateConfig(data.config);
+    const config=validateConfig(data.config);
     if(args)need(data.name===args.p_name&&data.sportType===args.p_sport&&Date.parse(data.deadline)===Date.parse(args.p_deadline)
-      &&JSON.stringify(validateConfig(data.config))===JSON.stringify(args.p_config),"draft response mismatch");
+      &&JSON.stringify(config)===JSON.stringify(args.p_config),"draft response mismatch");
   }
   return Object.freeze({
     createDraft:input=>{
@@ -127,7 +131,11 @@ function createRankingApi({client,getScope}){
       const args=draftArgs(input);
       return call("ranking_v1_api_create_draft",args,true,data=>managementCheck(data,"draft",args));
     },
-    draftReview:()=>call("ranking_v1_api_draft_review",{},true,data=>managementCheck(data,"draft")),
+    draftReview:()=>call("ranking_v1_api_draft_review",{},true,data=>{
+      managementCheck(data,"draft");
+      // Opening uses this independently fetched review, not the earlier catalog row.
+      validateDraftDetails(data);
+    }),
     editDraft:(revision,input)=>{
       need(typeof revision==="string"&&REV.test(revision),"invalid ranking revision");
       const args=draftArgs(input);
@@ -183,6 +191,10 @@ const statuses=["draft","open","resultWait","finalized"];
 const names={draft:"準備中",open:"予想受付中",resultWait:"結果待ち",finalized:"結果確定"};
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const text=(s,max=120)=>typeof s==="string"&&s.length>0&&s.length<=max;
+const deadlineFormat=new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Tokyo"});
+function deadlineLabel(instant){
+  return deadlineFormat.format(new Date(instant))+"（日本時間）";
+}
 function eventFields(id,name,sportType,status,deadline){
   need(text(id,128)&&text(name,240)&&text(sportType,32)&&statuses.includes(status)
     &&typeof deadline==="string"&&Number.isFinite(Date.parse(deadline)),"invalid event display");
@@ -253,7 +265,7 @@ function snapshotView(s){
     actions:{save:s.canSubmit,edit:s.canManage&&s.status==="draft",open:s.canManage&&s.status==="draft",
       close:s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:s.canManage&&s.status==="resultWait"&&published.length>0}};
 }
-module.exports={catalogView,snapshotView};
+module.exports={catalogView,snapshotView,deadlineLabel};
 
 },"./controller.cjs":(module,exports,require)=>{
 // Review-only controller for the future online ranking page.
@@ -387,9 +399,14 @@ const sports=new Map([
  ["baseball","野球"],["soccer","サッカー"],["basketball","バスケットボール"],
  ["boxing","ボクシング"],["combat","格闘技"],["mma","総合格闘技"],
 ]);
+function sportLabel(code){
+ return sports.has(code)?sports.get(code)+"（"+code+"）":code;
+}
 const validSport=code=>typeof code==="string"&&/^[a-z][a-z0-9_-]{0,31}$/.test(code);
+// PostgreSQL char_length counts code points. Native maxlength counts UTF-16 units.
+const tooLong=name=>name.length>240||[...name].length>120;
 function normalizeDraft({name,sportType,deadline,candidates}){
- if(typeof name!=="string"||name.trim()!==name||name.length<1||name.length>120||/[\u0000-\u001f\u007f]/.test(name))throw Error("invalid name");
+ if(typeof name!=="string"||name.trim()!==name||name.length<1||tooLong(name)||/[\u0000-\u001f\u007f]/.test(name))throw Error("invalid name");
  if(!validSport(sportType))throw Error("invalid sport");
  if(typeof deadline!=="string"||!/(?:Z|[+-]\d{2}:\d{2})$/i.test(deadline)||!Number.isFinite(Date.parse(deadline)))throw Error("explicit timezone required");
  return {name,sportType,deadline:new Date(deadline).toISOString(),config:validateConfig({version:1,candidates})};
@@ -424,7 +441,7 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
  function input(target,label,key,value,type="text"){
   const l=add(target,"label",label),e=add(l,"input");e.dataset.draftField=key;e.type=type;e.value=value;e.required=true;return e;
  }
- const name=input(form,"大会名","name",initial?.name||"");name.maxLength=120;
+ const name=input(form,"大会名","name",initial?.name||"");name.maxLength=240;
  const sport=add(add(form,"label","競技"),"select");sport.dataset.draftField="sport";
  for(const [code,label] of sports)add(sport,"option",label).value=code;
  add(sport,"option","その他（コードを指定）").value="";
@@ -459,6 +476,9 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
   append.disabled=rows.length>=128;rows.forEach(x=>{x.remove.disabled=rows.length<=4;});
   custom.disabled=Boolean(sport.value);
   custom.parentElement.style.display=custom.disabled?"none":"";
+  if(tooLong(name.value)){
+   save.disabled=true;status.textContent="大会名は120文字以内で入力してください。";return null;
+  }
   if(!validSport(sportCode())){
    save.disabled=true;status.textContent="競技コードは半角英小文字で始め、英小文字・数字・ハイフン・アンダースコアの32文字以内で入力してください。";return null;
   }
@@ -481,12 +501,13 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
  });
  update();return form;
 }
-module.exports={normalizeDraft,multiplierTenths,toJstLocal,fromJstLocal,mountDraftForm};
+module.exports={sportLabel,normalizeDraft,multiplierTenths,toJstLocal,fromJstLocal,mountDraftForm};
 
 },"./panel.cjs":(module,exports,require)=>{
 // REVIEW PROTOTYPE ONLY. A small DOM panel, deliberately not wired to app.js.
 "use strict";
-const {mountDraftForm}=require("./draft-form.cjs");
+const {deadlineLabel}=require("./view-model.cjs");
+const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const messages={
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
@@ -496,7 +517,7 @@ const messages={
   snapshot_capacity_exceeded:"公開予想が表示上限（200件）を超えています。この大会の表示・操作はできません。管理者にご相談ください。",
   load_failed:"データを取得できませんでした。再取得してください。"
 };
-function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUUID()}={}){
+function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUUID(),showEventId=false}={}){
   const doc=root.ownerDocument;
   let disposed=false,renderEpoch=0,editReview=null;
   const element=(tag,value)=>{const e=doc.createElement(tag);if(value!==undefined)e.textContent=String(value);return e;};
@@ -569,10 +590,13 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     status.setAttribute("role","status");
     button(root,"再取得","refresh",()=>controller.refresh(),busy);
     if(!v){add(root,"p","大会情報を取得してください。");return;}
-    add(root,"h2",v.name);add(root,"p",v.statusLabel);
+    // A fresh draft review may reflect edits made since the last snapshot.
+    const event=state.review?.kind==="draft"?state.review:v;
+    add(root,"h2",event.name);add(root,"p",v.statusLabel+" / "+sportLabel(event.sportType));
+    if(showEventId)add(root,"p","大会ID："+v.eventId);
     const deadline=add(root,"p");
-    const time=add(deadline,"time",new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Tokyo"}).format(new Date(v.deadline))+"（日本時間）");
-    deadline.prepend("締切：");time.dateTime=v.deadline;
+    const time=add(deadline,"time",deadlineLabel(event.deadline));
+    deadline.prepend("締切：");time.dateTime=event.deadline;
     if(v.actions.save||v.actions.open)add(root,"p","予想の受付は先着200人です。提出済みの予想は締切まで変更できます。");
     if(v.actions.save){
       add(root,"h3","あなたの予想");
@@ -586,7 +610,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
       if(state.review?.kind==="draft"){
         const review=add(root,"section");add(review,"h3","受付開始前の確認");
         const reviewedTime=new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"medium",timeZone:"Asia/Tokyo"}).format(new Date(state.review.deadline));
-        add(review,"p",state.review.name+" / "+state.review.sportType+" / "+reviewedTime+"（日本時間）");
+        add(review,"p",state.review.name+" / "+sportLabel(state.review.sportType)+" / "+reviewedTime+"（日本時間）");
         const ol=add(review,"ol");state.review.config.candidates.forEach(c=>add(ol,"li",c.label+" ×"+c.multiplierTenths/10));
         if(editReview&&!busy){
           mountDraftForm(review,{initial:state.review,newId,active:()=>epoch===renderEpoch&&!disposed,
@@ -694,12 +718,14 @@ module.exports={createCreationJournal};
 "use strict";
 const {createRankingController}=require("./controller.cjs");
 const {mountRankingPanel}=require("./panel.cjs");
-const {mountDraftForm}=require("./draft-form.cjs");
+const {deadlineLabel}=require("./view-model.cjs");
+const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const {createCreationJournal}=require("./creation-journal.cjs");
 function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUUID(),storage}){
   if(storage===undefined){try{storage=root.ownerDocument.defaultView.sessionStorage;}catch(_){storage=null;}}
   const journal=createCreationJournal(storage);
   const controller=createRankingController({client}),doc=root.ownerDocument;
+  let sportFilter="",showEventId=false;
   let context=null,epoch=0,busy=false,mode="catalog",pending=null,message="",panel=null,creationBlocked=false;
   function add(parent,tag,value){const e=doc.createElement(tag);if(value!==undefined)e.textContent=value;parent.append(e);return e;}
   function button(parent,label,action,fn){
@@ -721,8 +747,9 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     mode="catalog";controller.select(scope());
     await perform(async()=>{await controller.list();});
   }
-  function selectEvent(id){
+  function selectEvent(id,ambiguous){
     if(!context||busy||pending?.id===id)return;
+    showEventId=ambiguous;
     mode="event";controller.select(scope(id));
     void perform(async()=>{await controller.refresh();});
   }
@@ -737,6 +764,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     let request;
     try{request={...journal.save(context,{version:1,id:newId(),input}),checked:false};}
     catch(_){creationBlocked=true;message="作成情報を安全に保持できません。大会作成を停止しました。";mode="catalog";render();return;}
+    showEventId=false;
     pending=request;controller.select(scope(request.id));mode="pending";
     void perform(async version=>{
       await controller.createDraft(request.input);
@@ -746,6 +774,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
   }
   function showPending(){
     if(!pending||!context||busy||controller.getState().busy)return;
+    showEventId=false;
     mode="pending";pending.checked=false;controller.select(scope(pending.id));render();
   }
   function verifyPending(){
@@ -776,6 +805,42 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       journal.complete(context,request);pending=null;mode="event";
     });
   }
+  function renderCatalog(items){
+    const codes=new Set(items.map(e=>e.sportType));
+    if(!codes.has(sportFilter))sportFilter="";
+    const counts=new Map();
+    const rows=items.map(event=>{
+      const label=event.name+" / "+event.statusLabel+" / "+sportLabel(event.sportType)+" / 締切："+deadlineLabel(event.deadline);
+      const key=label.normalize("NFKC").trim().replace(/\s+/g," ");
+      counts.set(key,(counts.get(key)||0)+1);
+      return {event,label,key};
+    });
+    const count=doc.createElement("p"),results=doc.createElement("div");
+    count.setAttribute("role","status");
+    function display(){
+      results.replaceChildren();
+      for(const {event,label,key} of rows){
+        if(sportFilter&&event.sportType!==sportFilter)continue;
+        const ambiguous=counts.get(key)>1;
+        const title=ambiguous?label+" / 大会ID："+event.eventId:label;
+        button(results,title,"select-event",()=>selectEvent(event.eventId,ambiguous));
+      }
+      count.textContent=results.childElementCount+"件を表示（取得済み"+items.length+"件）";
+    }
+    if(codes.size>1){
+      const filter=add(add(root,"label","競技で絞り込む"),"select");
+      filter.dataset.action="filter-sport";
+      add(filter,"option","すべての競技").value="";
+      for(const code of codes)add(filter,"option",sportLabel(code)).value=code;
+      filter.value=sportFilter;
+      filter.addEventListener("change",()=>{
+        if(!root.contains(filter)||busy)return;
+        sportFilter=filter.value;display();
+      });
+      root.append(count);
+    }
+    root.append(results);display();
+  }
   function render(){
     clear();
     if(!context){add(root,"p","クラブを選択してください。");return;}
@@ -783,6 +848,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(busy){add(root,"p","通信中…");return;}
     if(mode==="pending"){
       add(root,"h2","大会作成の確認");add(root,"p",pending.input.name);
+      add(root,"p",sportLabel(pending.input.sportType)+" / 締切："+deadlineLabel(pending.input.deadline));
       add(root,"p","作成ID："+pending.id);
       button(root,"同じ大会を再取得","verify-creation",verifyPending);
       if(pending.checked)button(root,"同じID・内容で再試行","retry-creation",retryPending);
@@ -793,7 +859,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(mode==="event"){
       if(pending)button(root,"未確認の大会作成に戻る","resume-creation",showPending);
       button(root,"大会一覧に戻る","back-catalog",()=>{if(!controller.getState().busy)void catalog();});
-      const child=add(root,"section");panel=mountRankingPanel(child,controller,{newId});return;
+      const child=add(root,"section");panel=mountRankingPanel(child,controller,{newId,showEventId});return;
     }
     if(mode==="create"){
       add(root,"h2","新規大会");
@@ -814,16 +880,12 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(!list.items.length)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
     if(context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
     if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
-    const deadlineFormat=new Intl.DateTimeFormat("ja-JP",{dateStyle:"medium",timeStyle:"short",timeZone:"Asia/Tokyo"});
-    for(const e of list.items){
-      if(e.eventId===pending?.id)continue;
-      const deadline=deadlineFormat.format(new Date(e.deadline));
-      button(root,e.name+" / "+e.statusLabel+" / "+e.sportType+" / 締切："+deadline+"（日本時間）","select-event",()=>selectEvent(e.eventId));
-    }
+    renderCatalog(list.items.filter(e=>e.eventId!==pending?.id));
     if(context.canManage&&creationBlocked)add(root,"p","作成情報の保存領域を確認できないため、新規作成を停止しています。");
   }
   return Object.freeze({
     setContext(next){
+      sportFilter="";showEventId=false;
       epoch++;busy=false;pending=null;message="";mode="catalog";creationBlocked=false;
       controller.select(null);context=next?{actorId:next.actorId,leagueId:next.leagueId,canManage:next.canManage===true}:null;
       if(context?.canManage){

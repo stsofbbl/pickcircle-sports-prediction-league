@@ -72,3 +72,17 @@ test("reviewed revision is preserved for edit and open; stale response fails",as
   h.respond(async()=>({data:{...data,status:"open"}}));await h.api.open(revision);
   h.respond(async()=>({data:{...data,status:"resultWait"}}));await h.api.close();
 });
+
+test("draft review requires a displayable name, sport and unambiguous deadline",async()=>{
+  const h=harness();
+  const data={actorId,leagueId,eventId,name:"Cup",sportType:"floorball-7",deadline:"2027-01-01T03:00:00Z",config,status:"draft",revision,recovered:false};
+  h.respond(async()=>({data}));
+  assert.equal((await h.api.draftReview()).sportType,data.sportType);
+  const name="大".repeat(119)+"🏆";
+  h.respond(async()=>({data:{...data,name}}));
+  assert.equal((await h.api.draftReview()).name,name);
+  for(const patch of [{name:""},{name:"🏆".repeat(121)},{sportType:null},{deadline:"invalid"},{deadline:"2027-01-01T12:00:00"}]){
+    h.respond(async()=>({data:{...data,...patch}}));
+    await assert.rejects(h.api.draftReview(),/invalid/);
+  }
+});
