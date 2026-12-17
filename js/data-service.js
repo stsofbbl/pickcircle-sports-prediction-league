@@ -803,7 +803,7 @@
     return data;
   }
 
-  async function updateKoshienOdds({ eventId, rows } = {}) {
+  async function updateKoshienOdds({ eventId, rows, assertScope } = {}) {
     const normalizedEventId = String(eventId || "").trim();
     const normalizedRows = (Array.isArray(rows) ? rows : []).map((row) => ({
       representative_key: String(row?.representativeKey || "").trim(),
@@ -813,6 +813,7 @@
     if (!normalizedRows.length || normalizedRows.length > 49) throw new Error("更新する高校のオッズを確認してください。");
     const supabase = await supabaseClient();
     if (!supabase) throw new Error("Supabase is not configured");
+    if (assertScope) assertScope();
     const { data, error } = await supabase.rpc("update_koshien_odds", {
       p_event_id: normalizedEventId,
       p_rows: normalizedRows,
@@ -871,9 +872,10 @@
       .in("status", ["draft", "open", "resultWait"])
       .is("archived_at", null)
       .eq("name", normalizedName)
-      .select("id");
+      .select("id,league_id,preset_type");
     if (error) throw error;
-    if (!Array.isArray(data) || data.length !== 1 || String(data[0].id) !== normalizedEventId) {
+    if (!Array.isArray(data) || data.length !== 1 || String(data[0].id) !== normalizedEventId
+      || data[0].league_id !== leagueId || data[0].preset_type !== "koshien") {
       throw new Error("対象大会だけを削除できませんでした。");
     }
     return { ok: true, eventId: normalizedEventId };
@@ -1214,25 +1216,136 @@
     };
   }
 
-  async function archiveKoshienEvent({ eventId, leagueId, userId } = {}) {
-    const normalizedEventId = String(eventId || "").trim();
-    if (!normalizedEventId) throw new Error("アーカイブする大会を指定してください。");
+  // A new event has no loaded snapshot. Create a draft explicitly; never upsert
+  // or copy a local event's predictions, results, roster or scores into it.
+  async function createKoshienDraft({ eventId, leagueId, name, season, deadline } = {}) {
+    const id = String(eventId || "").trim();
+    const requestedLeagueId = String(leagueId || "").trim();
+    const normalizedName = String(name || "").trim();
+    const year = Number(season);
+    const deadlineMs = Date.parse(deadline);
+    if (!shouldAutoSaveKoshien() || !/^[0-9a-f-]{36}$/i.test(id)
+      || !requestedLeagueId || !normalizedName || normalizedName.length > 120
+      || !Number.isInteger(year) || year < 2020 || year > 2035
+      || !Number.isFinite(deadlineMs) || deadlineMs <= Date.now()) {
+      throw new Error("新規大会の年度・名前・未来の締切を確認してください。");
+    }
     const supabase = await supabaseClient();
     const user = await window.YosoSupabase?.sessionUser?.();
     if (!supabase || !user?.id) throw new Error("オンラインログインが必要です。");
-    requireKoshienManagementScope(user, userId, leagueId);
+    const league = await ensureLeagueMembership();
+    const membership = await getCurrentMembership(user.id);
+    if (String(league?.id || "") !== requestedLeagueId
+      || String(membership?.league_id || "") !== requestedLeagueId
+      || !isClubAdminRole(clubRoleFromMembership(membership))) {
+      throw new Error("選択中のクラブの管理者権限が必要です。");
+    }
+    const payload = {
+      id, league_id: requestedLeagueId, name: normalizedName,
+      preset_type: "koshien", sport_type: "baseball", season: String(year),
+      status: "draft", prediction_deadline: new Date(deadlineMs).toISOString(),
+      rules: {
+        approvalPolicy: "admin",
+        resultFlow: { status: "none", submittedBy: "", submittedAt: "", approvals: {}, finalizedAt: "" },
+        config: {
+          teams: [], teamMeta: {}, startRoundsConfirmed: false,
+          externalResults: { competitionType: "summer", year },
+        },
+        localEventId: id,
+      },
+      created_by: user.id,
+    };
+    const { data, error } = await supabase.from("events")
+      .insert(payload)
+      .select("id,league_id,preset_type,status,season")
+      .single();
+    if (error?.code === "23505") {
+      // The previous INSERT may have committed while its response or strict reload failed.
+      // Recover only this exact untouched draft through the caller's normal RLS.
+      const { data: existing, error: readError } = await supabase.from("events")
+        .select("id,league_id,name,preset_type,sport_type,season,status,prediction_deadline,rules,created_by")
+        .eq("id", id)
+        .eq("league_id", requestedLeagueId)
+        .maybeSingle();
+      if (readError) throw koshienSaveError("event_create_recovery", readError, "保存済み大会を確認できませんでした。");
+      const sameJson = (left, right) => {
+        if (left === right) return true;
+        if (!left || !right || typeof left !== "object" || typeof right !== "object"
+          || Array.isArray(left) !== Array.isArray(right)) return false;
+        const keys = Object.keys(left);
+        return keys.length === Object.keys(right).length
+          && keys.every((key) => Object.hasOwn(right, key) && sameJson(left[key], right[key]));
+      };
+      const draftMatches = existing?.id === id
+        && existing.league_id === requestedLeagueId
+        && existing.name === normalizedName
+        && existing.preset_type === "koshien"
+        && existing.sport_type === "baseball"
+        && String(existing.season) === String(year)
+        && existing.status === "draft"
+        && Date.parse(existing.prediction_deadline) === deadlineMs
+        && existing.created_by === user.id
+        && sameJson(existing.rules, payload.rules);
+      if (!draftMatches) throw koshienSaveError("event_create", error, "新規大会を保存できませんでした。");
+      return { ok: true, eventId: id, status: "draft", recovered: true };
+    }
+    if (error) throw koshienSaveError("event_create", error, "新規大会を保存できませんでした。");
+    if (String(data?.id || "") !== id
+      || String(data?.league_id || "") !== requestedLeagueId
+      || data?.preset_type !== "koshien" || data?.status !== "draft"
+      || String(data?.season || "") !== String(year)) {
+      throw new Error("新規大会の保存結果を確認できませんでした。再読込してください。");
+    }
+    return { ok: true, eventId: id, status: "draft" };
+  }
+
+  async function openKoshienDraft({ eventId, expectedRevision } = {}) {
+    const id = String(eventId || "").trim();
+    if (!id || !/^[0-9a-f]{32}$/.test(String(expectedRevision || ""))) {
+      throw new Error("最新の大会情報を取得してください。");
+    }
+    const supabase = await supabaseClient();
+    const user = await window.YosoSupabase?.sessionUser?.();
+    if (!supabase || !user?.id) throw new Error("オンラインログインが必要です。");
+    const { data, error } = await supabase.rpc("open_koshien_draft", {
+      p_event_id: id, p_expected_revision: expectedRevision,
+    });
+    if (error) {
+      const wrapped = koshienSaveError("event_open", error, "受付を開始できませんでした。");
+      if (["40001", "PT409"].includes(error.code)
+        && ["draft changed; reload before opening", "draft not opened"].includes(error.message)) {
+        wrapped.message = "大会情報が変更されました。大会一覧から再読込し、内容を確認してから受付を開始してください。";
+      }
+      throw wrapped;
+    }
+    if (data?.event_id !== id || data?.status !== "open") throw new Error("受付開始を確認できませんでした。");
+    return data;
+  }
+
+  async function archiveKoshienEvent({ eventId, leagueId, userId } = {}) {
+    const normalizedEventId = String(eventId || "").trim();
+    const requestedLeagueId = String(leagueId || "").trim();
+    const requestedUserId = String(userId || "").trim();
+    if (!normalizedEventId || !requestedLeagueId || !requestedUserId) {
+      throw new Error("アーカイブする大会とクラブを指定してください。");
+    }
+    const supabase = await supabaseClient();
+    const user = await window.YosoSupabase?.sessionUser?.();
+    if (!supabase || String(user?.id || "") !== requestedUserId) throw new Error("オンラインログインが必要です。");
+    requireKoshienManagementScope(user, requestedUserId, requestedLeagueId);
     const { data, error } = await supabase
       .from("events")
       .update({ status: "archive", archived_at: new Date().toISOString() })
-      .eq("league_id", leagueId)
       .eq("id", normalizedEventId)
+      .eq("league_id", requestedLeagueId)
       .eq("preset_type", "koshien")
       .eq("status", "finalized")
       .is("archived_at", null)
-      .select("id, status, archived_at")
+      .select("id,league_id,preset_type,status,archived_at")
       .maybeSingle();
     if (error) throw koshienSaveError("event_archive", error, "大会をアーカイブできませんでした。");
-    if (data?.id !== normalizedEventId || data.status !== "archive" || !data.archived_at) {
+    if (data?.id !== normalizedEventId || String(data.league_id) !== requestedLeagueId
+      || data.preset_type !== "koshien" || data.status !== "archive" || !data.archived_at) {
       throw new Error("大会の状態が変更されたか、アーカイブ権限がありません。再読み込みして確認してください。");
     }
     return data;
@@ -1245,39 +1358,31 @@
     return Date.now() >= Date.parse(event.prediction_deadline);
   }
 
+  // Summaries are deliberately separate from the loaded scoring/prediction snapshot.
   async function listKoshienEvents({ leagueId } = {}) {
-    const requestedLeagueId = String(leagueId || "").trim();
-    if (!requestedLeagueId || !shouldAutoSaveKoshien()) throw new Error("オンラインクラブを選択してください。");
+    const id = String(leagueId || "").trim();
+    if (!id || !shouldAutoSaveKoshien()) throw new Error("オンラインクラブを選択してください。");
     const supabase = await supabaseClient();
     const user = await window.YosoSupabase?.sessionUser?.();
     if (!supabase || !user?.id) throw new Error("オンラインログインが必要です。");
     const league = await ensureLeagueMembership();
     const membership = await getCurrentMembership(user.id);
-    if (String(league?.id || "") !== requestedLeagueId
-      || String(membership?.league_id || "") !== requestedLeagueId) {
+    if (String(league?.id || "") !== id || String(membership?.league_id || "") !== id) {
       throw new Error("選択中のクラブへの参加を確認できませんでした。");
     }
-    const { data, error } = await supabase
-      .from("events")
-      .select("id, league_id, name, preset_type, status, season, prediction_deadline, archived_at, created_at")
-      .eq("league_id", requestedLeagueId)
+    const { data, error } = await supabase.from("events")
+      .select("id,league_id,name,preset_type,status,season,prediction_deadline,archived_at,created_at")
+      .eq("league_id", id)
       .eq("preset_type", "koshien")
       .order("created_at", { ascending: false })
       .order("id", { ascending: false })
       .limit(101);
     if (error) throw koshienSaveError("event_list", error, "大会一覧を取得できませんでした。");
-    if (!Array.isArray(data) || data.some((row) => !row?.id
-      || String(row.league_id) !== requestedLeagueId
-      || row.preset_type !== "koshien"
-      || !["draft", "open", "resultWait", "finalized", "archive"].includes(row.status))) {
+    if (!Array.isArray(data) || data.some(row => !row?.id || String(row.league_id) !== id || row.preset_type !== "koshien"
+      || !["draft","open","resultWait","finalized","archive"].includes(row.status))) {
       throw new Error("大会一覧の取得結果を確認できませんでした。");
     }
-    return {
-      leagueId: requestedLeagueId,
-      userId: String(user.id),
-      events: data.slice(0, 100),
-      truncated: data.length > 100,
-    };
+    return { leagueId: id, userId: String(user.id), events: data.slice(0, 100), truncated: data.length > 100 };
   }
 
   async function loadKoshienSnapshot({ eventId, strictEventId = false } = {}) {
@@ -1295,7 +1400,7 @@
     const selectedEventId = String(eventId || "").trim();
     const eventQuery = () => supabase
       .from("events")
-      .select("id, league_id, name, preset_type, status, archived_at, prediction_deadline, rules, created_by, updated_at")
+      .select("id, league_id, name, preset_type, status, archived_at, prediction_deadline, rules, created_by, updated_at, season")
       .eq("league_id", league.id)
       .eq("preset_type", "koshien");
     let eventResponse = selectedEventId
@@ -1310,9 +1415,7 @@
     const eventError = eventResponse.error;
     if (eventError) throw eventError;
     const event = events?.[0];
-    if (!event || (strictEventId && String(event.id) !== selectedEventId)) {
-      return { skipped: true, reason: "koshien event is not found", league, membership };
-    }
+    if (!event || (strictEventId && String(event.id) !== selectedEventId)) return { skipped: true, reason: "koshien event is not found", league, membership };
 
     const readResultRevision = async () => {
       const { data, error } = await supabase.rpc("koshien_admin_result_revision", {
@@ -1492,9 +1595,11 @@
       removeMember: removeClubMember,
     },
     koshien: {
+      createDraft: createKoshienDraft,
+      openDraft: openKoshienDraft,
+      listEvents: listKoshienEvents,
       saveSnapshot: saveKoshienSnapshot,
       loadSnapshot: loadKoshienSnapshot,
-      listEvents: listKoshienEvents,
       replaceRepresentatives: replaceKoshienRepresentatives,
       updateStartRounds: updateKoshienStartRounds,
       registerOfficialFirstRoundMatches,

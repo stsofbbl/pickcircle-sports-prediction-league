@@ -29,12 +29,15 @@ function harness() {
       inviteMatch: null, searchResults: [], renameLeagueId: "", renameName: null,
       myClubs: clubs, myRequests: [], pendingRequests: [],
     },
-    onlineKoshienContextVersion: 0,
-    onlineKoshienCatalogSequence: 0,
     onlineLeagueId: clubs[0].league_id,
     onlineKoshienEventId: "event-1",
     loadedKoshienOnlineEventId: "event-1",
+    onlineKoshienCatalogSequence: 0,
+    onlineKoshienCatalog: { scope: "club-1", rows: [], busy: false, error: "", truncated: false },
     lastKoshienOnlineLoadUserId: "user-1",
+    scopedLocalWorkspace: { identity: "user-1/club-1" },
+    scopedLocalWorkspaceReady: () => true,
+    saveLocalStateOnly: () => true,
     STORAGE_KEY: "yoso-league-state-v1",
     localStorage: {
       getItem: (key) => storage.get(key) ?? null,
@@ -54,6 +57,12 @@ function harness() {
     currentAuthUser: () => ({ id: "user-1", clubRole: "owner" }),
     clubRoleLabel: (role) => role === "owner" ? "CLUB Owner" : role === "co_owner" || role === "admin" ? "Co-Owner" : "Member",
     normalizeConnectionSettings: (value) => value,
+    captureOnlineKoshienScope: () => ({ leagueId: context.onlineLeagueId, configLeagueId: context.onlineLeagueId }),
+    isOnlineKoshienScopeCurrent: (scope) => String(scope.leagueId) === String(context.onlineLeagueId),
+    invalidateOnlineKoshienScope: () => {
+      context.onlineKoshienEventId = "";
+      context.loadedKoshienOnlineEventId = "";
+    },
     normalizeState: (value) => value,
     createDefaultState: () => ({ leagueName: "新しいクラブ", connection: {}, activeEventId: null, events: null, event: null }),
     escapeHtml: (value) => String(value).replaceAll("&", "&amp;").replaceAll("<", "&lt;"),
@@ -100,11 +109,10 @@ test("switching persists an owned membership and reloads without refreshing old 
   assert.equal(h.savedConfigs[0].activeLeagueId, "club-2");
   assert.equal(h.savedConfigs[0].inviteCode, "");
   assert.equal(h.context.state.connection.leagueId, "");
-  assert.equal(JSON.parse(h.storage.get("yoso-league-state-v1:online:user-1:club-1")).leagueName, "甲子園部");
-  assert.equal(JSON.parse(h.storage.get("yoso-league-state-v1")).leagueName, "新しいクラブ");
+  assert.equal(h.storage.size, 0);
   assert.equal(h.reloads(), 1);
   assert.equal(h.refreshes(), 0);
-  assert.equal(h.renders(), 0);
+  assert.equal(h.renders(), 1);
 });
 
 test("a forged club id is rejected without persistence or reload", async () => {
@@ -119,24 +127,20 @@ test("a forged club id is rejected without persistence or reload", async () => {
   assert.match(h.context.clubPathwayState.message, /切り替え先のクラブを確認できません/);
 });
 
-test("switching restores only the target club's staged local workspace", async () => {
+test("old staged club records stay intact and are never promoted to shared storage", async () => {
   const h = harness();
-  h.storage.set("yoso-league-state-v1:online:user-1:club-2", JSON.stringify({
-    leagueName: "格闘技部の保存状態",
-    connection: { leagueId: "" },
-    activeEventId: "fight-1",
-  }));
-
+  const key = "yoso-league-state-v1:online:user-1:club-2";
+  const target = JSON.stringify({ leagueName: "格闘技部の保存状態", activeEventId: "fight-1" });
+  h.storage.set(key, target);
   await h.context.handleClubPathwayAction(h.button("club-2"));
-
-  const restored = JSON.parse(h.storage.get("yoso-league-state-v1"));
-  assert.equal(restored.leagueName, "格闘技部の保存状態");
-  assert.equal(restored.activeEventId, "fight-1");
+  assert.equal(h.storage.get(key), target);
+  assert.equal(h.storage.has(h.context.STORAGE_KEY), false);
+  assert.equal(h.reloads(), 1);
 });
 
 test("storage failure aborts the switch before changing active club", async () => {
   const h = harness();
-  h.context.localStorage.setItem = () => { throw new Error("quota"); };
+  h.context.saveLocalStateOnly = () => false;
 
   await h.context.handleClubPathwayAction(h.button("club-2"));
 
@@ -183,6 +187,15 @@ test("club switch assets use fresh production cache keys", () => {
   const index = fs.readFileSync(path.resolve(__dirname, "..", "index.html"), "utf8");
 
   assert.match(index, /styles\.css\?v=20261211-club-switch/);
-  assert.match(index, /js\/data-service\.js\?v=20261217-existing-save/);
-  assert.match(index, /app\.js\?v=20261217-existing-save/);
+  assert.match(index, /js\/data-service\.js\?v=20261217-draft-sync/);
+  assert.match(index, /app\.js\?v=20261217-draft-sync/);
+});
+
+test("a club switch cannot overwrite legacy storage or copy server predictions", async () => {
+  const h = harness();
+  h.context.state.event = { id: "event-1", predictions: { admin: ["private-pick"] } };
+  h.storage.set(h.context.STORAGE_KEY, "legacy-data");
+  await h.context.handleClubPathwayAction(h.button("club-2"));
+  assert.equal(h.storage.get(h.context.STORAGE_KEY), "legacy-data");
+  assert.ok(![...h.storage.values()].some(raw => raw.includes("private-pick")));
 });

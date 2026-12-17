@@ -36,6 +36,8 @@ function harness({ role = "owner", code = "ABCDEF", share, canShare, copy, userI
     },
     isSupabaseAuthEnabled: () => true,
     currentAuthUser: () => user,
+    captureOnlineKoshienScope: () => ({ userId: String(user?.id || "") }),
+    isOnlineKoshienScopeCurrent: (scope) => scope.userId === String(user?.id || ""),
     clubRoleLabel: (value) => value,
     escapeHtml: (value) => String(value),
     escapeAttr: (value) => String(value),
