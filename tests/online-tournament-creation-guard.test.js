@@ -38,7 +38,7 @@ test("online tournament creation policy blocks local-only creation for signed-in
 });
 
 test("the tournament form explains the online safety gate and both create paths enforce it", () => {
-  assert.match(html, /app\.js\?v=20261217-club-event-guard/);
+  assert.match(html, /app\.js\?v=20261217-existing-save/);
   assert.match(html, /id="onlineTournamentCreateNotice"[^>]*hidden/);
   assert.match(html, /オンライン大会の新規作成は安全な公開準備中です/);
   assert.match(app, /onlineTournamentCreateNotice:\s*document\.querySelector\("#onlineTournamentCreateNotice"\)/);

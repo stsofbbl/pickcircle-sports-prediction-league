@@ -29,6 +29,8 @@ function harness() {
       inviteMatch: null, searchResults: [], renameLeagueId: "", renameName: null,
       myClubs: clubs, myRequests: [], pendingRequests: [],
     },
+    onlineKoshienContextVersion: 0,
+    onlineKoshienCatalogSequence: 0,
     onlineLeagueId: clubs[0].league_id,
     onlineKoshienEventId: "event-1",
     loadedKoshienOnlineEventId: "event-1",
@@ -181,6 +183,6 @@ test("club switch assets use fresh production cache keys", () => {
   const index = fs.readFileSync(path.resolve(__dirname, "..", "index.html"), "utf8");
 
   assert.match(index, /styles\.css\?v=20261211-club-switch/);
-  assert.match(index, /js\/data-service\.js\?v=20261217-club-event-guard/);
-  assert.match(index, /app\.js\?v=20261217-club-event-guard/);
+  assert.match(index, /js\/data-service\.js\?v=20261217-existing-save/);
+  assert.match(index, /app\.js\?v=20261217-existing-save/);
 });
