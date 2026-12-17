@@ -42,6 +42,8 @@ const harness=`
 let onlineAuthUser=null,onlineLeagueId=${JSON.stringify(club)},authRecoveryMode=false,lastRenderedPageId="",loadedKoshienOnlineEventId="",lastKoshienOnlineLoadUserId="";
 let onlineKoshienCatalogSequence=0,onlineKoshienCatalog={scope:"",rows:[],busy:false,error:"",truncated:false};
 let onlineKoshienSelectionBusy="",onlineKoshienSelectionRequest=null;
+const clubEntryFields={mode:"",inviteCode:""};
+let onlineKoshienLoadState={status:"idle",reason:""};
 let onlineKoshienScopeVersion=0,pendingKoshienLoadPromise=null,pendingKoshienLoadScope=null,loadedKoshienResultRevision="",scopedLocalWorkspace=null;
 let koshienPhase2LoadRequest=null,koshienLaterLoadRequest=null,koshienPhase2DraftLoading=false,koshienLaterPhaseLoading=false,koshienPhase2DraftSaving=false,koshienLaterPhaseSaving=false,koshienLaterAdminSaving="";
 let koshienPhase2DraftView={},koshienLaterPhaseView={},koshienOnlineRankingView={};
@@ -70,6 +72,7 @@ window.fixture={
   onlineKoshienCatalog={scope:"previous",rows:[{id:"old-event"}],busy:true,error:"old",truncated:true};
   const sequence=onlineKoshienCatalogSequence,scopeVersion=onlineKoshienScopeVersion;
   applyOnlineAuthUser({id:uid,provider:"supabase"});renderPage();
+  check(onlineKoshienLoadState.status==="unavailable","login retained previous tournament load state");
   check(onlineKoshienScopeVersion===scopeVersion+1&&!loadedKoshienOnlineEventId&&!loadedKoshienResultRevision,"login retained Koshien scope");
   check(onlineKoshienCatalogSequence===sequence+1&&onlineKoshienCatalog.scope===""&&onlineKoshienCatalog.rows.length===0&&!onlineKoshienCatalog.busy&&!onlineKoshienCatalog.error&&!onlineKoshienCatalog.truncated,"login retained old Koshien catalog");
   check(!section.hidden,"entry hidden after login");return true;

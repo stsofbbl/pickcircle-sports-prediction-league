@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Isolated PostgreSQL races. Never connect to a hosted database."""
 import os
+from pathlib import Path
 import selectors
 import subprocess
 import sys
@@ -27,6 +28,34 @@ def sql(statement, error=None):
     else:
         assert p.returncode == 0, p.stderr
     return p.stdout.strip()
+
+def install_koshien_event_guards():
+    # Only the shared events table is in scope here. The separate lifecycle
+    # fixture tests the roster tables and the successful Koshien opening RPC.
+    root = Path(__file__).resolve().parents[1] / "supabase"
+    guards = [
+        root / "migrations/20261124100000_guard_koshien_draft_open.sql",
+        root / "migrations/20261124110000_keep_open_koshien_rounds_confirmed.sql",
+        root / "release-candidates/koshien-official-integrity/draft-open-permit.sql",
+    ]
+    sql("BEGIN;\n" + "\n".join(path.read_text(encoding="utf-8") for path in guards) + "\nCOMMIT;")
+    # A ranking admin cannot open an incomplete Koshien draft. Disconnecting
+    # rolls back the probe, leaving the guards installed for all ranking races.
+    sql("BEGIN;" + auth(OWNER) + f"""
+        INSERT INTO public.events(id,league_id,name,preset_type,status,created_by)
+        VALUES ('guard-probe','{CLUB}','Probe','koshien','draft','{OWNER}');
+        UPDATE public.events SET status='open' WHERE id='guard-probe';
+        ROLLBACK;
+    """, error="valid season, future deadline and admin approval required")
+
+def legacy_snapshot():
+    return sql("""
+        SELECT jsonb_build_array(to_jsonb(e),to_jsonb(p),to_jsonb(r),to_jsonb(s))
+        FROM public.events e JOIN public.predictions p ON p.event_id=e.id
+        JOIN public.results r ON r.event_id=e.id JOIN public.scores s ON s.event_id=e.id
+        WHERE e.id='legacy' AND e.preset_type='koshien'
+        ORDER BY p.user_id, s.player_id;
+    """)
 
 def start():
     p = subprocess.Popen(PSQL, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -154,6 +183,10 @@ def verify_last_prediction_place():
 
 
 try:
+    legacy = legacy_snapshot()
+    assert legacy, "legacy Koshien fixture missing"
+    assert sql("SELECT total_score=25 FROM public.scores WHERE event_id='legacy';") == "t"
+    install_koshien_event_guards()
     verify_last_prediction_place()
 
     # Exact NOWAIT error, followed by a successful retry with no extra row.
@@ -290,6 +323,9 @@ try:
     assert sql("SELECT count(*) FROM ranking_v1_private.finalize_permits;")=="0"
     assert sql("SELECT status FROM public.events WHERE id='finalize-case';")=="finalized"
     print("PASS: concurrent identical finalize requests produce exactly one result, two scores and one receipt")
+    assert legacy_snapshot() == legacy, "ranking races changed the legacy Koshien fixture"
+    assert sql("SELECT count(*) FROM yoso_admin_finalize_private.draft_open_permits;") == "0"
+    print("PASS: ranking races with Koshien event guards, incomplete draft blocked, legacy rows unchanged")
 finally:
     for p in PROCS:
         if p.poll() is None:
