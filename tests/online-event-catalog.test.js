@@ -96,7 +96,7 @@ test("an event outside the current scoped catalog is rejected without a request"
 
 test("production assets expose the club catalog heading with a fresh cache key", () => {
   assert.match(index, /id="homeTournamentHeading"/);
-  assert.match(index, /app\.js\?v=20261217-existing-save/);
+  assert.match(index, /app\.js\?v=20261217-join-confirm/);
 });
 
 test("stale selection errors cannot alert or clear a new selection after a context change", async () => {
