@@ -55,7 +55,7 @@ function fill(kind){
 }
 (async()=>{
  const draftDeadline=new Date(Date.now()+86400000).toISOString();
- snapshot={...snapshot,status:"draft",canManage:true,canSubmit:false,deadline:draftDeadline};
+ snapshot={...snapshot,sportType:"custom-cup_9",status:"draft",canManage:true,canSubmit:false,deadline:draftDeadline};
  controller.select(scope);await panel.refresh();
  check(action("review-draft")&&root.textContent.includes("先着200人"),"draft review or capacity notice missing");
  action("review-draft").click();await idle();
@@ -71,10 +71,11 @@ function fill(kind){
  candidate.value="Renamed";candidate.dispatchEvent(new Event("input",{bubbles:true}));
  action("save-draft").click();await idle();
  const edited=calls.find(c=>c.name.endsWith("_edit_draft"));
+ check(edited.args.p_sport==="custom-cup_9","custom sport lost on edit");
  check(edited.args.p_revision===rev&&edited.args.p_config.candidates[0].id==="a"&&edited.args.p_config.candidates[0].label==="Renamed","draft edit ID or revision lost");
  check(Date.parse(edited.args.p_deadline)===Date.parse(draftDeadline),"untouched deadline shifted during edit");
  check(!action("open")&&action("review-draft"),"edit left old review usable");
- snapshot={...snapshot,name:"<script>bad</script>",config,status:"open",canManage:false,canSubmit:true,deadline:"2027-01-01T00:00:00Z"};
+ snapshot={...snapshot,sportType:"baseball",name:"<script>bad</script>",config,status:"open",canManage:false,canSubmit:true,deadline:"2027-01-01T00:00:00Z"};
  controller.select(scope);await panel.refresh();
  check(root.textContent.includes("先着200人")&&root.textContent.includes("他の会員の予想は締切まで非公開"),"entry limit or privacy text absent");
  check(!root.querySelector("[data-published-predictions]"),"public list shown before deadline");
@@ -164,11 +165,29 @@ function fill(kind){
  change(nativeDeadline,localMinute(futureInstant));
  check(nativeDeadline.value===localMinute(futureInstant),"native deadline value lost");
  check(!action("create-draft").disabled,"complete creation disabled");
+ const sport=root.querySelector('select[data-draft-field="sport"]');
+ const code=root.querySelector('[data-draft-field="custom-sport"]');
+ check(sport?.value==="baseball"&&code.disabled,"default sport or custom control");
+ check(sport.getBoundingClientRect().height>=44,"sport touch target too small");
+ for(const [key,label] of [["soccer","サッカー"],["basketball","バスケットボール"],["boxing","ボクシング"],["combat","格闘技"],["mma","総合格闘技"]]){
+  change(sport,key);
+  check(sport.selectedOptions[0]?.textContent===label&&!action("create-draft").disabled,"sport unavailable "+key);
+ }
+ change(sport,"");
+ change(code,"サッカー");
+ check(!code.disabled&&action("create-draft").disabled&&root.textContent.includes("半角英小文字"),"custom sport validation");
+ change(code,"custom-9");
+ check(!action("create-draft").disabled,"valid custom sport rejected");
+ change(code,"bad code");
+ check(action("create-draft").disabled,"invalid code unexpectedly accepted");
+ change(sport,"soccer");
+ check(code.disabled&&!action("create-draft").disabled,"inactive custom sport blocked submission");
  action("create-draft").click();
  async function until(fn){for(let i=0;i<100;i++){await Promise.resolve();if(fn())return;}throw Error("workspace operation incomplete");}
  await until(()=>!!action("verify-creation"));
  check(!action("new-draft")&&!action("retry-creation"),"ambiguous create allowed immediate retry or new ID");
  check(Date.parse(JSON.parse(firstArgs).p_deadline)===futureInstant,"JST input sent wrong UTC instant");
+ check(JSON.parse(firstArgs).p_sport==="soccer","wrong sport submitted");
  const savedId=JSON.parse(firstArgs).p_event_id;
  ws.dispose();ws=RankingFixture.mountRankingWorkspace(root,wsOptions);
  await ws.setContext({actorId,leagueId,canManage:true});

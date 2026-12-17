@@ -383,9 +383,14 @@ module.exports={createRankingController};
 // Review-only management form; candidate IDs survive renaming.
 "use strict";
 const {validateConfig}=require("./contract.cjs");
+const sports=new Map([
+ ["baseball","野球"],["soccer","サッカー"],["basketball","バスケットボール"],
+ ["boxing","ボクシング"],["combat","格闘技"],["mma","総合格闘技"],
+]);
+const validSport=code=>typeof code==="string"&&/^[a-z][a-z0-9_-]{0,31}$/.test(code);
 function normalizeDraft({name,sportType,deadline,candidates}){
  if(typeof name!=="string"||name.trim()!==name||name.length<1||name.length>120||/[\u0000-\u001f\u007f]/.test(name))throw Error("invalid name");
- if(typeof sportType!=="string"||!/^[a-z][a-z0-9_-]{0,31}$/.test(sportType))throw Error("invalid sport");
+ if(!validSport(sportType))throw Error("invalid sport");
  if(typeof deadline!=="string"||!/(?:Z|[+-]\d{2}:\d{2})$/i.test(deadline)||!Number.isFinite(Date.parse(deadline)))throw Error("explicit timezone required");
  return {name,sportType,deadline:new Date(deadline).toISOString(),config:validateConfig({version:1,candidates})};
 }
@@ -420,7 +425,14 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
   const l=add(target,"label",label),e=add(l,"input");e.dataset.draftField=key;e.type=type;e.value=value;e.required=true;return e;
  }
  const name=input(form,"大会名","name",initial?.name||"");name.maxLength=120;
- const sport=input(form,"競技コード（例：baseball）","sport",initial?.sportType||"baseball");sport.maxLength=32;
+ const sport=add(add(form,"label","競技"),"select");sport.dataset.draftField="sport";
+ for(const [code,label] of sports)add(sport,"option",label).value=code;
+ add(sport,"option","その他（コードを指定）").value="";
+ const initialSport=initial?.sportType??"baseball";
+ sport.value=sports.has(initialSport)?initialSport:"";
+ const custom=input(form,"競技コード（例：volleyball）","custom-sport",sport.value?"":initialSport);
+ custom.maxLength=32;custom.autocapitalize="none";custom.spellcheck=false;
+ function sportCode(){return sport.value||custom.value;}
  const deadline=input(form,"締切（日本時間）","deadline",initial?.deadline?toJstLocal(initial.deadline):"","datetime-local");
  deadline.step="any";
  deadline.autocomplete="off";
@@ -442,9 +454,14 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
   item.remove=control(box,"候補を削除","remove-candidate",()=>{if(rows.length<=4)return;rows.splice(rows.indexOf(item),1);box.remove();update();});
   rows.push(item);
  }
- function value(){return normalizeDraft({name:name.value,sportType:sport.value,deadline:fromJstLocal(deadline.value),candidates:rows.map(x=>({id:x.id,label:x.label.value,multiplierTenths:multiplierTenths(x.multiplier.value)}))});}
+ function value(){return normalizeDraft({name:name.value,sportType:sportCode(),deadline:fromJstLocal(deadline.value),candidates:rows.map(x=>({id:x.id,label:x.label.value,multiplierTenths:multiplierTenths(x.multiplier.value)}))});}
  function update(){
   append.disabled=rows.length>=128;rows.forEach(x=>{x.remove.disabled=rows.length<=4;});
+  custom.disabled=Boolean(sport.value);
+  custom.parentElement.style.display=custom.disabled?"none":"";
+  if(!validSport(sportCode())){
+   save.disabled=true;status.textContent="競技コードは半角英小文字で始め、英小文字・数字・ハイフン・アンダースコアの32文字以内で入力してください。";return null;
+  }
   try{
    const data=value();
    // Local UX guard only. The database still authoritatively checks time.
@@ -456,6 +473,7 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
  }
  const candidates=initial?.config?.candidates||Array.from({length:4},()=>({id:newId(),label:"",multiplierTenths:10}));
  candidates.forEach(row);
+ sport.addEventListener("change",update);
  form.addEventListener("input",update);
  form.addEventListener("submit",event=>{
   event.preventDefault();if(!active()||!form.isConnected)return;
