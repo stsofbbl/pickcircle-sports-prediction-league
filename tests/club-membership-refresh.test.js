@@ -29,7 +29,7 @@ function harness({ listMyClubs, listMyJoinRequests, activeLeagueId = "stale-club
       renameLeagueId: "",
       renameName: null,
       myClubs: [],
-      myRequests: [{ request_status: "pending", league_name: "予想クラブ" }],
+      myRequests: [{ request_id: "r1", league_id: "club-1", request_status: "pending", league_name: "予想クラブ" }],
       pendingRequests: [],
     },
     onlineLeagueId: "",
@@ -83,7 +83,7 @@ test("refreshing an approved first membership selects the club and loads its eve
   const club = { league_id: "club-1", league_name: "予想クラブ", membership_role: "member", invite_code: "ABCDEF" };
   const h = harness({
     listMyClubs: async () => [club],
-    listMyJoinRequests: async () => [{ request_status: "approved", league_name: club.league_name }],
+    listMyJoinRequests: async () => [{ request_id: "r1", league_id: "club-1", request_status: "approved", league_name: club.league_name }],
   });
 
   await h.context.handleClubPathwayAction(h.button);
@@ -135,4 +135,19 @@ test("automatic club recovery leaves a retry action when no tournament request s
   const view = h.context.onlineTournamentLoadView();
   assert.equal(view.status, "unavailable");
   assert.match(h.context.onlineTournamentLoadMarkup(view), /data-online-tournament-retry/);
+});
+
+test("a lost receipt followed by first membership loads the newly joined club once", async () => {
+  const club = { league_id: "club-1", league_name: "予想クラブ", membership_role: "member" };
+  const h = harness({
+    listMyClubs: async () => [club],
+    listMyJoinRequests: async () => [{ ...club, request_status: "approved", request_id: "r1" }],
+  });
+  h.context.window.YosoDataService.league.requestJoin = async () => { throw Error("offline"); };
+  Object.assign(h.context.clubPathwayState, { myRequests: [], searchResults: [club] });
+  h.button.dataset = { clubAction: "request", clubLeagueId: club.league_id };
+  await h.context.handleClubPathwayAction(h.button);
+  assert.equal(h.onlineLoads(), 1);
+  assert.equal(h.context.onlineLeagueId, club.league_id);
+  assert.match(h.context.clubPathwayState.message, /参加中/);
 });

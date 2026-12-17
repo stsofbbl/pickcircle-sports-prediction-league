@@ -3141,19 +3141,44 @@ function renderClubRequestBadge() {
   els.clubRequestNav.setAttribute("aria-label", count ? `設定、未処理の加入申請${count}件` : "設定");
 }
 
-function clubJoinStatus(leagueId) {
-  if (clubPathwayState.myClubs.some((club) => club.league_id === leagueId)) return "参加中";
-  if (clubPathwayState.myRequests.some((request) =>
-    request.league_id === leagueId && request.request_status === "pending")) return "承認待ち";
-  return "";
+function clubJoinInfo(leagueId) {
+  if (clubPathwayState.myClubs.some((club) => club.league_id === leagueId)) return { status: "参加中" };
+  // list_my_club_join_requests returns newest first. Approval history alone
+  // never grants membership, and SQLSTATE 23505 alone never proves pending.
+  const request = clubPathwayState.myRequests.find((row) => row.league_id === leagueId);
+  if (request?.request_status === "pending") return { status: "承認待ち" };
+  if (request?.request_status === "rejected") return { history: "前回の申請は承認されませんでした" };
+  if (request?.request_status === "approved") return { history: "過去に承認された申請があります" };
+  return {};
 }
 
 function clubJoinRow(club, buttonDisabled) {
-  const status = clubJoinStatus(club.league_id);
+  const { status, history } = clubJoinInfo(club.league_id);
+  const attrs = `data-club-league-id="${escapeAttr(club.league_id)}" ${buttonDisabled}`;
   const action = status
     ? `<span>${status}</span>`
-    : `<button class="ghost-button small-button" type="button" data-club-action="request" data-club-league-id="${escapeAttr(club.league_id)}" ${buttonDisabled}>参加申請</button>`;
-  return `<div class="club-request-row"><strong>${escapeHtml(club.league_name)}</strong>${action}</div>`;
+    : history
+      ? `<button class="ghost-button small-button" type="button" data-club-action="refresh-membership" ${attrs}>状況を更新</button>`
+      : `<button class="ghost-button small-button" type="button" data-club-action="request" ${attrs}>参加申請</button>`;
+  const hint = history ? `<small>${history}。参加についてはクラブの管理者にご確認ください。</small>` : "";
+  return `<div class="club-request-row"><div><strong>${escapeHtml(club.league_name)}</strong>${hint}</div>${action}</div>`;
+}
+
+async function reconcileClubJoin(leagueId, isCurrent) {
+  const league = window.YosoDataService?.league;
+  const hadActiveClub = Boolean(activeClubRecord());
+  const canRead = typeof league?.listMyClubs === "function" && typeof league?.listMyJoinRequests === "function";
+  const refreshed = canRead && await refreshClubPathwayData({ renderAfter: false });
+  if (!isCurrent()) return;
+  if (refreshed && !hadActiveClub && activeClubRecord()) {
+    await loadKoshienOnlineState({ force: true });
+    if (!isCurrent()) return;
+  }
+  const { status, history } = refreshed ? clubJoinInfo(leagueId) : {};
+  clubPathwayState.message = status ? `現在の参加状況は「${status}」です。`
+    : history ? `${history}。参加についてはクラブの管理者にご確認ください。`
+    : "参加申請の受付を確認できませんでした。再読み込みして申請状況を確認してください。";
+  clubPathwayState.messageKind = status || history ? "" : "error";
 }
 
 function clubPathwayMarkup({ compact = false } = {}) {
@@ -3330,7 +3355,7 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
     if (typeof league?.listMyClubs !== "function") throw new Error("所属クラブを確認できませんでした。");
     const clubs = await league.listMyClubs();
     if (!requestCurrent()) return false;
-    if (!Array.isArray(clubs) || clubs.some(club => !club?.league_id)) {
+    if (!validClubMemberships(clubs)) {
       throw new Error("所属クラブの取得結果を確認できませんでした。");
     }
     clubPathwayState.myClubs = clubs;
@@ -3374,6 +3399,9 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
         : [],
     ]);
     if (!requestCurrent() || activeClub?.league_id !== activeClubRecord()?.league_id) return false;
+    if (!validClubRequestHistory(requests)) {
+      throw new Error("申請履歴を確認できませんでした。");
+    }
     pathway.myRequests = requests;
     pathway.pendingRequests = pending.map((request) => ({ ...request, league_id: activeClub.league_id }));
     if (activeClub) {
@@ -3396,12 +3424,22 @@ function hasPendingClubMembershipRequest() {
   return clubPathwayState.myRequests.some((request) => request.request_status === "pending");
 }
 
+function validClubMemberships(clubs) {
+  return Array.isArray(clubs) && clubs.every((club) => Boolean(club?.league_id));
+}
+
+function validClubRequestHistory(requests) {
+  return Array.isArray(requests) && requests.every((row) => row?.league_id
+    && typeof row.request_id === "string" && row.request_id.trim()
+    && ["approved", "rejected", "pending"].includes(row.request_status));
+}
+
 async function refreshPendingClubMembershipOnResume() {
   const user = currentAuthUser();
   const userId = String(user?.id || "");
   const now = Date.now();
   if (document.visibilityState !== "visible" || !isSupabaseAuthEnabled() || !userId
-      || !hasPendingClubMembershipRequest() || clubMembershipResumeRefresh
+      || clubPathwayState.busy || !hasPendingClubMembershipRequest() || clubMembershipResumeRefresh
       || (lastClubMembershipResumeRefreshUserId === userId
         && now - lastClubMembershipResumeRefreshAt < CLUB_MEMBERSHIP_RESUME_MIN_INTERVAL_MS)) return false;
 
@@ -3421,8 +3459,8 @@ async function refreshPendingClubMembershipOnResume() {
         league.listMyClubs(),
         league.listMyJoinRequests(),
       ]);
-      if (!refreshCurrent()) return false;
-      if (!Array.isArray(clubs) || clubs.some((club) => !club?.league_id) || !Array.isArray(requests)) return false;
+      if (!refreshCurrent() || pathway.busy) return false;
+      if (!validClubMemberships(clubs) || !validClubRequestHistory(requests)) return false;
 
       pathway.myClubs = clubs;
       pathway.myClubsViewerId = userId;
@@ -3487,8 +3525,11 @@ async function handleClubPathwayAction(button) {
   const isCurrent = () => pathway === clubPathwayState && userId === currentAuthUser()?.id;
   const leagueId = button.dataset.clubLeagueId;
   const fromInvitation = pathway.inviteCode && pathway.inviteMatch?.league_id === leagueId;
-  if (action === "request" && (!userId || !leagueId || clubJoinStatus(leagueId)
-      || (!fromInvitation && !pathway.searchResults.some((club) => club.league_id === leagueId)))) return;
+  if (action === "request") {
+    const { status, history } = clubJoinInfo(leagueId);
+    if (!userId || !leagueId || status || history
+        || (!fromInvitation && !pathway.searchResults.some((club) => club.league_id === leagueId))) return;
+  }
 
   const panel = button.closest(".club-pathway-panel");
   const submittedValues = {
@@ -3533,6 +3574,9 @@ async function handleClubPathwayAction(button) {
       saveActiveClub(targetClub);
       clubPathwayState.message = `「${targetClub.league_name}」へ切り替えています。`;
       reloadAfterClubSwitch = true;
+    } else if (action === "refresh-membership" && leagueId) {
+      await reconcileClubJoin(leagueId, isCurrent);
+      return;
     } else if (action === "refresh-membership") {
       const refreshed = await refreshClubPathwayData({ renderAfter: false });
       if (!isCurrent()) return;
@@ -3566,10 +3610,17 @@ async function handleClubPathwayAction(button) {
       pathway.inviteMatch = response;
       clubPathwayState.message = clubPathwayState.inviteMatch ? "" : "有効な招待コードが見つかりませんでした。";
     } else if (action === "request") {
-      const result = await league?.requestJoin?.({ leagueId });
+      let result;
+      try {
+        result = await league?.requestJoin?.({ leagueId });
+      } catch {
+        // A lost response can follow a successful insert. Never retry the write here.
+        result = null;
+      }
       if (!actionCurrent()) return;
       if (typeof result?.request_id !== "string" || !result.request_id.trim() || result.request_status !== "pending") {
-        throw new Error("参加申請の受付を確認できませんでした。再読み込みして申請状況を確認してください。");
+        await reconcileClubJoin(leagueId, isCurrent);
+        return;
       }
       if (fromInvitation) {
         consumeClubInvitation(pathway.inviteCode);
