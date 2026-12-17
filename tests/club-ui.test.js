@@ -67,7 +67,7 @@ test("a pending invitation survives email confirmation and expires after one day
   assert.match(app, /expiresAt: Date\.now\(\) \+ CLUB_INVITATION_TTL_MS/);
   assert.match(app, /Number\(stored\.expiresAt\) > Date\.now\(\)/);
   assert.match(app, /function clearClubInvitation\(\)/);
-  assert.match(app, /if \(fromInvitation\)[\s\S]*clearClubInvitation\(\)/);
+  assert.match(app, /if \(fromInvitation\)[\s\S]*consumeClubInvitation\(pathway.inviteCode\)/);
 });
 
 test("a pending join request can refresh into the first approved club", () => {
@@ -125,7 +125,7 @@ test("club owners see a mobile navigation badge for pending join requests", () =
   assert.match(html, /data-club-request-badge hidden aria-hidden="true"/);
   assert.match(app, /function renderClubRequestBadge\(\)/);
   assert.match(app, /設定、未処理の加入申請\$\{count\}件/);
-  assert.match(app, /加入申請 \$\{clubPathwayState\.pendingRequests\.length\}件/);
+  assert.match(app, /加入申請 \$\{reviews\.length\}件/);
   assert.match(css, /\.nav-badge\s*\{/);
   assert.match(css, /\.nav-badge\[hidden\]/);
 });

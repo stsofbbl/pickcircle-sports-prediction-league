@@ -88,10 +88,34 @@ const fixture = String.raw`
       }
     })
   };
+  const invitedClub = {league_id:"00000000-0000-4000-8000-000000000021",league_name:"Fixture invitation"};
+  const pending = {request_id:"r1",requester_id:"fixture-applicant",requester_display_name:"Fixture applicant",requested_at:"2026-01-01T00:00:00Z"};
+  let joined=false, reviewed=false;
   window.YosoDataService={
     isAuthEnabled:()=>true,shouldAutoSaveKoshien:()=>true,
     auth:{currentUser:async()=>clone(user),onAuthStateChange:async()=>{}},
-    league:{listMyClubs:async()=>membershipRevoked?[]:[{league_id:leagueId,league_name:"Fixture club",invite_code:"fixture-club",membership_role:user.clubRole}],listMyJoinRequests:async()=>{if(membershipRevoked)throw Error("secondary request unavailable");return [];},listPendingJoinRequests:async()=>[]},
+    league:{
+      listMyClubs:async()=>membershipRevoked?[]:[{league_id:leagueId,league_name:"Fixture club",invite_code:"fixture-club",membership_role:user.clubRole}],
+      listMyJoinRequests:async()=>{
+        if(membershipRevoked)throw Error("secondary request unavailable");
+        return joined&&user.id===member.id?[{...invitedClub,request_id:"r2",request_status:"pending"}]:[];
+      },
+      listPendingJoinRequests:async()=>user.id===owner.id&&!reviewed?[pending]:[],
+      lookupClubInvite:async({inviteCode})=>inviteCode==="JOIN42"?invitedClub:null,
+      requestJoin:async({leagueId:id})=>{
+        if(user.id!==member.id||id!==invitedClub.league_id||joined)throw Error("unexpected join");
+        joined=true;
+        record("join",{});
+        return {request_id:"r2",request_status:"pending",league_name:invitedClub.league_name};
+      },
+      reviewJoinRequest:async({requestId,approve})=>{
+        requireOwner();
+        if(requestId!==pending.request_id||!approve||reviewed)throw Error("unexpected review");
+        reviewed=true;
+        record("review",{});
+        return {...pending,league_id:leagueId,request_status:"approved"};
+      }
+    },
     koshien:{
       listEvents:async({leagueId:id})=>{
         if(id!==leagueId) throw Error("wrong catalog scope");
@@ -181,7 +205,25 @@ const assertions = String.raw`
   check(f.cacheUnchanged(),"startup overwrote legacy cache");
   check(!document.body.textContent.includes("LEGACY PRIVATE"),"legacy data rendered on startup");
   await navigate("settings");
+  if(f.scenario==="member"){
+    const lookup='#settings [data-club-action="lookup-invite"]', apply='#settings [data-club-action="request"]';
+    await wait(()=>q(lookup)&&!q(lookup).disabled,"invitation not restored at login");
+    check(q("#settings [data-club-invite-code]").value==="JOIN42"&&!q(apply),"invitation must wait for explicit lookup");
+    click(lookup);
+    await wait(()=>q(apply)&&!q(apply).disabled,"invitation lookup failed");
+    check(!f.calls.some(c=>c.kind==="join"),"invitation auto-submitted");
+    click(apply);
+    await wait(()=>q("#settings [data-club-action=refresh-membership]")&&!q("#settings [data-club-action=refresh-membership]").disabled,"join receipt not reflected");
+    check(f.calls.filter(c=>c.kind==="join").length===1&&!q(apply),"unexpected join count");
+    check(!new URL(location.href).searchParams.has("joinCode")&&location.hash==="#settings"&&
+      new URL(location.href).searchParams.get("scenario")==="member"&&!localStorage.getItem("yoso-club-invitation-v1"),"confirmed invitation cleanup");
+  }
   if(f.scenario==="owner"){
+    const approve='#settings [data-club-action="review"][data-club-approve="true"]';
+    await wait(()=>q(approve)&&!q(approve).disabled,"missing club review");
+    click(approve);
+    await wait(()=>!q(approve)&&q("[data-club-request-badge]").hidden&&q("#settings").textContent.includes("加入申請を承認しました"),"review not confirmed");
+    check(f.calls.filter(c=>c.kind==="review").length===1,"unexpected review count");
     value("#newTournamentTemplate","koshien");
     value("#newTournamentSport","baseball");
     value("#newTournamentName","Fixture Summer 2027");
@@ -335,8 +377,8 @@ const server=http.createServer((req,res)=>{
     for(const scenario of ["owner","member"]){
       const profile=fs.mkdtempSync(path.join(os.tmpdir(),"yoso-lifecycle-chrome-"));
       try {
-        const url="http://127.0.0.1:"+server.address().port+"/?scenario="+scenario+"#settings";
-        const {stdout}=await run(chrome,["--headless","--no-sandbox","--disable-gpu","--disable-background-networking","--no-proxy-server","--user-data-dir="+profile,"--dump-dom","--virtual-time-budget=12000",url],{timeout:45000,maxBuffer:24*1024*1024});
+        const url="http://127.0.0.1:"+server.address().port+"/?scenario="+scenario+(scenario==="member"?"&joinCode=JOIN42":"")+"#settings";
+        const {stdout}=await run(chrome,["--headless","--window-size=390,844","--no-sandbox","--disable-gpu","--disable-background-networking","--no-proxy-server","--user-data-dir="+profile,"--dump-dom","--virtual-time-budget=12000",url],{timeout:45000,maxBuffer:24*1024*1024});
         const result=stdout.match(/<pre id="lifecycle-fixture-result">([\s\S]*?)<\/pre>/)?.[1]||"missing result";
         if(!stdout.includes('data-lifecycle-result="pass"')) throw Error("Browser "+scenario+" failed: "+result.slice(0,4000));
         console.log("PASS actual page/Chrome with synthetic backend: "+result);

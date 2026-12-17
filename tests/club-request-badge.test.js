@@ -31,7 +31,8 @@ function renderForRole(role, pendingRequests) {
       renameName: null,
       myClubs: [{ league_id: "club-1", league_name: "予想クラブ", membership_role: role, invite_code: "ABCDEF" }],
       myRequests: [],
-      pendingRequests,
+      myClubsViewerId: "owner-1",
+      pendingRequests: pendingRequests.map((row) => ({ league_id: "club-1", ...row })),
     },
     els: { clubPathwayHosts: [host], clubRequestNav: nav, clubRequestBadge: badge },
     window: {
@@ -39,7 +40,7 @@ function renderForRole(role, pendingRequests) {
       YosoSupabase: { config: () => ({ activeLeagueId: "club-1" }) },
     },
     localStorage: { getItem: () => null, removeItem: () => {} },
-    currentAuthUser: () => ({ clubRole: role }),
+    currentAuthUser: () => ({ id: "owner-1", clubRole: role }),
     isSupabaseAuthEnabled: () => true,
     clubRoleLabel: (value) => value,
     escapeHtml: (value) => String(value),

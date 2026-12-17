@@ -359,21 +359,7 @@ const clubEntryFields = {
   mode: clubInvitation ? "join" : "",
   inviteCode: clubInvitation?.code || "",
 };
-let clubPathwayState = {
-  ...clubEntryFields,
-  busy: false,
-  message: "",
-  messageKind: "",
-  searchQuery: "",
-  renameName: null,
-  renameLeagueId: "",
-  searchResults: [],
-  inviteMatch: null,
-  myClubs: [],
-  myClubsViewerId: "",
-  myRequests: [],
-  pendingRequests: [],
-};
+let clubPathwayState = initialClubPathwayState(clubEntryFields);
 const CLUB_MEMBERSHIP_RESUME_MIN_INTERVAL_MS = 60 * 1000;
 let clubMembershipResumeRefresh = null;
 let lastClubMembershipResumeRefreshAt = 0;
@@ -530,6 +516,25 @@ function applyOnlineAuthUser(user) {
   }
 }
 
+function initialClubPathwayState({ mode = "", inviteCode = "" } = {}) {
+  return {
+    mode,
+    inviteCode,
+    busy: false,
+    message: "",
+    messageKind: "",
+    searchQuery: "",
+    renameName: null,
+    renameLeagueId: "",
+    searchResults: [],
+    inviteMatch: null,
+    myClubs: [],
+    myClubsViewerId: "",
+    myRequests: [],
+    pendingRequests: [],
+  };
+}
+
 async function bootstrapSupabaseAuth() {
   if (!isSupabaseAuthEnabled()) return;
   try {
@@ -565,7 +570,7 @@ async function handleSupabaseAuthEvent(event) {
     onlineKoshienCatalogSequence++;
     onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
     onlineKoshienSelectionBusy = "";
-    clubPathwayState = { ...clubPathwayState, ...clubEntryFields, message: "", searchResults: [], inviteMatch: null, myClubs: [], myClubsViewerId: "", myRequests: [], pendingRequests: [] };
+    clubPathwayState = initialClubPathwayState(clubEntryFields);
     lastKoshienOnlineLoadUserId = "";
     koshienPhase2DraftView = { available: false, eventId: "", formalDraftExists: false, loadedFromDb: false, status: "not_ready" };
     koshienPhase2DraftMessage = "";
@@ -630,7 +635,7 @@ function renderAuthFormMode() {
       : hasSupabaseConfig
         ? "Supabase設定はありますが認証が無効です。設定画面でオンライン設定を確認してください。"
         : "オンライン未設定のため、この端末だけの簡易ログインです。複数端末で使うには設定画面でSupabaseオンラインを有効にしてください。";
-    if (online && clubInvitation && !recovering) {
+    if (online && clubEntryFields.inviteCode && !recovering) {
       els.authNote.textContent = authMode === "register"
         ? "確認メールのリンクを開いた後、もう一度この招待リンクを開いて参加を申請してください。"
         : "クラブへの招待が届いています。ログイン後に招待先を確認して参加を申請できます。";
@@ -3034,6 +3039,29 @@ function clearClubInvitation() {
   }
 }
 
+function consumeClubInvitation(code) {
+  if (clubEntryFields.inviteCode === code) {
+    clubEntryFields.mode = "";
+    clubEntryFields.inviteCode = "";
+  }
+  try {
+    // A second tab may already have stored a different invitation.
+    const stored = JSON.parse(localStorage.getItem(CLUB_INVITATION_KEY) || "null");
+    if (stored?.code === code) clearClubInvitation();
+  } catch {
+    // The confirmed application is still valid without access to storage.
+  }
+  try {
+    const url = new URL(window.location.href);
+    for (const key of ["joinCode", "inviteCode"]) {
+      if (url.searchParams.get(key)?.trim() === code) url.searchParams.delete(key);
+    }
+    if (url.href !== window.location.href) window.history.replaceState(window.history.state, "", url.href);
+  } catch {
+    // History changes may be unavailable in embedded browsers.
+  }
+}
+
 function activeClubInviteUrl(club) {
   const role = club?.membership_role;
   const code = String(club?.invite_code || "");
@@ -3097,14 +3125,35 @@ function clubPathwayMessageMarkup() {
   return `<p class="auth-message ${clubPathwayState.messageKind === "error" ? "is-error" : ""}" role="status">${escapeHtml(clubPathwayState.message)}</p>`;
 }
 
+function activeClubReviews() {
+  const club = activeClubRecord();
+  const viewerId = currentAuthUser()?.id;
+  if (!viewerId || clubPathwayState.myClubsViewerId !== viewerId || !club?.league_id
+      || !["owner", "co_owner", "admin"].includes(club.membership_role)) return [];
+  return clubPathwayState.pendingRequests.filter((request) => request.league_id === club.league_id);
+}
+
 function renderClubRequestBadge() {
   if (!els.clubRequestNav || !els.clubRequestBadge) return;
-  const activeClub = activeClubRecord();
-  const canReview = Boolean(activeClub && ["owner", "co_owner", "admin"].includes(activeClub.membership_role));
-  const count = canReview ? clubPathwayState.pendingRequests.length : 0;
+  const count = activeClubReviews().length;
   els.clubRequestBadge.hidden = count === 0;
   els.clubRequestBadge.textContent = count > 99 ? "99+" : String(count);
   els.clubRequestNav.setAttribute("aria-label", count ? `設定、未処理の加入申請${count}件` : "設定");
+}
+
+function clubJoinStatus(leagueId) {
+  if (clubPathwayState.myClubs.some((club) => club.league_id === leagueId)) return "参加中";
+  if (clubPathwayState.myRequests.some((request) =>
+    request.league_id === leagueId && request.request_status === "pending")) return "承認待ち";
+  return "";
+}
+
+function clubJoinRow(club, buttonDisabled) {
+  const status = clubJoinStatus(club.league_id);
+  const action = status
+    ? `<span>${status}</span>`
+    : `<button class="ghost-button small-button" type="button" data-club-action="request" data-club-league-id="${escapeAttr(club.league_id)}" ${buttonDisabled}>参加申請</button>`;
+  return `<div class="club-request-row"><strong>${escapeHtml(club.league_name)}</strong>${action}</div>`;
 }
 
 function clubPathwayMarkup({ compact = false } = {}) {
@@ -3112,7 +3161,7 @@ function clubPathwayMarkup({ compact = false } = {}) {
   const activeClub = activeClubRecord();
   const canUseClub = isSupabaseAuthEnabled() && Boolean(user);
   const pendingRequests = clubPathwayState.myRequests.filter((request) => request.request_status === "pending");
-  const canReview = Boolean(activeClub && ["owner", "co_owner", "admin"].includes(activeClub.membership_role || user?.clubRole));
+  const reviews = activeClubReviews();
   const currentRole = activeClub?.membership_role || user?.clubRole || "member";
   const inviteUrl = authorizedClubInviteUrl(activeClub);
   const buttonDisabled = canUseClub && !clubPathwayState.busy ? "" : "disabled";
@@ -3128,10 +3177,10 @@ function clubPathwayMarkup({ compact = false } = {}) {
         <strong>${escapeHtml(request.league_name)}</strong>
       </div>`).join("")}</div>`
     : "";
-  const adminRequestsMarkup = canReview && clubPathwayState.pendingRequests.length
+  const adminRequestsMarkup = reviews.length
     ? `<div class="club-request-list club-admin-request-list">
-      <strong>加入申請 ${clubPathwayState.pendingRequests.length}件</strong>
-      ${clubPathwayState.pendingRequests.map((request) => `
+      <strong>加入申請 ${reviews.length}件</strong>
+      ${reviews.map((request) => `
         <div class="club-request-row">
           <div><strong>${escapeHtml(request.requester_display_name || "参加希望者")}</strong><small>${escapeHtml(formatDateTime(request.requested_at))}</small></div>
           <div class="club-request-actions">
@@ -3181,15 +3230,9 @@ function clubPathwayMarkup({ compact = false } = {}) {
       </div>`;
   } else if (clubPathwayState.mode === "join") {
     const searchResults = clubPathwayState.searchResults.length
-      ? `<div class="club-search-results">${clubPathwayState.searchResults.map((club) => `
-          <div class="club-request-row">
-            <strong>${escapeHtml(club.league_name)}</strong>
-            <button class="ghost-button small-button" type="button" data-club-action="request" data-club-league-id="${escapeAttr(club.league_id)}" ${buttonDisabled}>参加申請</button>
-          </div>`).join("")}</div>`
+      ? `<div class="club-search-results">${clubPathwayState.searchResults.map((club) => clubJoinRow(club, buttonDisabled)).join("")}</div>`
       : "";
-    const inviteMatch = clubPathwayState.inviteMatch
-      ? `<div class="club-request-row"><strong>${escapeHtml(clubPathwayState.inviteMatch.league_name)}</strong><button class="ghost-button small-button" type="button" data-club-action="request" data-club-league-id="${escapeAttr(clubPathwayState.inviteMatch.league_id)}" ${buttonDisabled}>参加申請</button></div>`
-      : "";
+    const inviteMatch = clubPathwayState.inviteMatch ? clubJoinRow(clubPathwayState.inviteMatch, buttonDisabled) : "";
     modeMarkup = `
       <div class="club-pathway-form club-join-form">
         <label class="field compact-field"><span>クラブ名で探す</span><input data-club-search-query type="search" autocomplete="off" placeholder="2文字以上" value="${escapeAttr(clubPathwayState.searchQuery)}" ${buttonDisabled} /></label>
@@ -3239,6 +3282,7 @@ function saveActiveClub(club) {
   const leagueChanged = String(onlineLeagueId) !== leagueId;
   if (leagueChanged) {
     globalThis.YosoRankingV1?.invalidate();
+    clubPathwayState.pendingRequests = [];
     invalidateOnlineKoshienScope({ clearWorkspace: true });
   }
   state.leagueName = club.league_name || state.leagueName;
@@ -3322,15 +3366,16 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
         render();
       }
     }
+    pathway.pendingRequests = [];
     const [requests, pending] = await Promise.all([
       league?.listMyJoinRequests?.() || [],
       activeClub && ["owner", "co_owner", "admin"].includes(activeClub.membership_role)
         ? league?.listPendingJoinRequests?.({ leagueId: activeClub.league_id }) || []
         : [],
     ]);
-    if (!requestCurrent()) return false;
-    clubPathwayState.myRequests = requests;
-    clubPathwayState.pendingRequests = pending;
+    if (!requestCurrent() || activeClub?.league_id !== activeClubRecord()?.league_id) return false;
+    pathway.myRequests = requests;
+    pathway.pendingRequests = pending.map((request) => ({ ...request, league_id: activeClub.league_id }));
     if (activeClub) {
       const restored = activateScopedLocalWorkspace(activeClub);
       if (restored) render();
@@ -3418,8 +3463,8 @@ async function refreshPendingClubMembershipOnResume() {
 }
 
 async function handleClubPathwayAction(button) {
-  const action = button.dataset.clubAction;
   if (clubPathwayState.busy) return;
+  const action = button.dataset.clubAction;
   if (action === "show-create" || action === "show-join") {
     clubPathwayState.mode = action === "show-create" ? "create" : "join";
     clubPathwayState.message = "";
@@ -3437,6 +3482,14 @@ async function handleClubPathwayAction(button) {
     return;
   }
 
+  const pathway = clubPathwayState;
+  const userId = currentAuthUser()?.id;
+  const isCurrent = () => pathway === clubPathwayState && userId === currentAuthUser()?.id;
+  const leagueId = button.dataset.clubLeagueId;
+  const fromInvitation = pathway.inviteCode && pathway.inviteMatch?.league_id === leagueId;
+  if (action === "request" && (!userId || !leagueId || clubJoinStatus(leagueId)
+      || (!fromInvitation && !pathway.searchResults.some((club) => club.league_id === leagueId)))) return;
+
   const panel = button.closest(".club-pathway-panel");
   const submittedValues = {
     "[data-club-create-name]": panel?.querySelector("[data-club-create-name]")?.value.trim() || "",
@@ -3448,12 +3501,14 @@ async function handleClubPathwayAction(button) {
   const league = window.YosoDataService?.league;
   const hadActiveClub = Boolean(activeClubRecord());
   let reloadAfterClubSwitch = false;
+  if (action === "lookup-invite" || action === "search") {
+    pathway.inviteMatch = null;
+    pathway.searchResults = [];
+  }
   if (action === "lookup-invite") clubPathwayState.inviteCode = readValue("[data-club-invite-code]");
   if (action === "search") {
     clubPathwayState.searchQuery = readValue("[data-club-search-query]");
     if (clubPathwayState.searchQuery.length < 2) {
-      clubPathwayState.searchResults = [];
-      clubPathwayState.inviteMatch = null;
       clubPathwayState.message = "クラブ名は2文字以上で入力してください。";
       clubPathwayState.messageKind = "error";
       renderClubPathways();
@@ -3464,9 +3519,8 @@ async function handleClubPathwayAction(button) {
     clubPathwayState.renameLeagueId = String(activeClubRecord()?.league_id || "");
     clubPathwayState.renameName = readValue("[data-club-rename-name]");
   }
-  const pathway = clubPathwayState;
   let scope = captureOnlineKoshienScope();
-  const actionCurrent = () => clubPathwayState === pathway && isOnlineKoshienScopeCurrent(scope);
+  const actionCurrent = () => isCurrent() && isOnlineKoshienScopeCurrent(scope);
   clubPathwayState.busy = true;
   renderClubPathways();
   try {
@@ -3481,11 +3535,13 @@ async function handleClubPathwayAction(button) {
       reloadAfterClubSwitch = true;
     } else if (action === "refresh-membership") {
       const refreshed = await refreshClubPathwayData({ renderAfter: false });
+      if (!isCurrent()) return;
       if (!refreshed) throw new Error(clubPathwayState.message || "クラブ情報を取得できませんでした。");
       const activeClub = activeClubRecord();
       const joinedFirstClub = !hadActiveClub && Boolean(activeClub);
       const stillPending = clubPathwayState.myRequests.some((request) => request.request_status === "pending");
       if (joinedFirstClub) await loadKoshienOnlineState({ force: true });
+      if (!isCurrent()) return;
       clubPathwayState.message = joinedFirstClub
         ? `「${activeClub.league_name}」に参加しました。受付中の大会を確認できます。`
         : stillPending
@@ -3500,35 +3556,44 @@ async function handleClubPathwayAction(button) {
       clubPathwayState.mode = "";
       clubPathwayState.message = `「${club.league_name}」を作成しました。`;
     } else if (action === "search") {
-      const results = await league?.searchClubs?.({ query: readValue("[data-club-search-query]") }) || [];
+      const response = await league?.searchClubs?.({ query: readValue("[data-club-search-query]") }) || [];
       if (!actionCurrent()) return;
-      clubPathwayState.searchResults = results;
-      clubPathwayState.inviteMatch = null;
+      pathway.searchResults = response;
       clubPathwayState.message = clubPathwayState.searchResults.length ? "" : "一致するクラブが見つかりませんでした。";
     } else if (action === "lookup-invite") {
-      const match = await league?.lookupClubInvite?.({ inviteCode: readValue("[data-club-invite-code]") });
+      const response = await league?.lookupClubInvite?.({ inviteCode: readValue("[data-club-invite-code]") });
       if (!actionCurrent()) return;
-      clubPathwayState.inviteMatch = match;
-      clubPathwayState.searchResults = [];
+      pathway.inviteMatch = response;
       clubPathwayState.message = clubPathwayState.inviteMatch ? "" : "有効な招待コードが見つかりませんでした。";
     } else if (action === "request") {
-      const fromInvitation = Boolean(clubPathwayState.inviteCode)
-        && String(clubPathwayState.inviteMatch?.league_id || "") === String(button.dataset.clubLeagueId || "");
-      const result = await league?.requestJoin?.({ leagueId: button.dataset.clubLeagueId });
+      const result = await league?.requestJoin?.({ leagueId });
       if (!actionCurrent()) return;
-      if (fromInvitation) {
-        clearClubInvitation();
-        clubEntryFields.mode = "";
-        clubEntryFields.inviteCode = "";
-        clubPathwayState.inviteCode = "";
-        clubPathwayState.inviteMatch = null;
+      if (typeof result?.request_id !== "string" || !result.request_id.trim() || result.request_status !== "pending") {
+        throw new Error("参加申請の受付を確認できませんでした。再読み込みして申請状況を確認してください。");
       }
-      clubPathwayState.mode = "";
-      clubPathwayState.message = result?.league_name ? `「${result.league_name}」へ参加申請しました。` : "参加申請しました。";
+      if (fromInvitation) {
+        consumeClubInvitation(pathway.inviteCode);
+        pathway.inviteCode = "";
+        pathway.inviteMatch = null;
+      }
+      pathway.mode = "";
+      pathway.message = result.league_name ? `「${result.league_name}」へ参加申請しました。` : "参加申請しました。";
     } else if (action === "review") {
+      const club = activeClubRecord();
+      const requestId = button.dataset.clubRequestId;
+      const pending = activeClubReviews().find((item) => item.request_id === requestId);
+      if (!requestId || !pending?.requester_id
+          || !["true", "false"].includes(button.dataset.clubApprove)) {
+        throw new Error("承認対象を確認できません。再読み込みしてください。");
+      }
       const approved = button.dataset.clubApprove === "true";
-      await league?.reviewJoinRequest?.({ requestId: button.dataset.clubRequestId, approve: approved });
-      if (!actionCurrent()) return;
+      const result = await league?.reviewJoinRequest?.({ requestId, approve: approved });
+      if (!actionCurrent() || activeClubRecord()?.league_id !== club.league_id) return;
+      if (result?.request_id !== requestId || result.league_id !== club.league_id
+          || result.requester_id !== pending.requester_id
+          || result.request_status !== (approved ? "approved" : "rejected")) {
+        throw new Error("審査結果を確認できませんでした。再読み込みして申請状況を確認してください。");
+      }
       clubPathwayState.message = approved ? "加入申請を承認しました。" : "加入申請を拒否しました。";
     } else if (action === "rename") {
       const activeClub = activeClubRecord();

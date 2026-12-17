@@ -188,7 +188,7 @@ test("club switch assets use fresh production cache keys", () => {
 
   assert.match(index, /styles\.css\?v=20261211-club-switch/);
   assert.match(index, /js\/data-service\.js\?v=20261217-draft-sync/);
-  assert.match(index, /app\.js\?v=20261217-draft-sync/);
+  assert.match(index, /app\.js\?v=20261217-join-sync/);
 });
 
 test("a club switch cannot overwrite legacy storage or copy server predictions", async () => {
