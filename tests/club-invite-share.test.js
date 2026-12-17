@@ -160,3 +160,172 @@ test("a club response requested by another user cannot authorize an invitation",
   assert.equal(await refresh, false);
   assert.doesNotMatch(h.markup(), /data-club-action="(?:share|copy)-invite"|招待コード: ABCDEF/);
 });
+
+function joinHarness(requestJoin) {
+  const h = harness({ role: "member" });
+  const c = h.context;
+  const destination = { league_id: "club-2", league_name: "招待先" };
+  Object.assign(c.clubPathwayState, { mode: "join", inviteCode: "JOIN42", inviteMatch: destination });
+  c.clubEntryFields = { mode: "join", inviteCode: "JOIN42" };
+  c.CLUB_INVITATION_KEY = "invite";
+  let saved = JSON.stringify({ code: "JOIN42" });
+  c.localStorage = { getItem: () => saved, removeItem: () => { saved = null; } };
+  c.window.location.href = "https://example.test/app/?lang=ja&joinCode=JOIN42#home";
+  c.window.history = { replaceState: (_, title, url) => { c.window.location.href = String(url); } };
+  c.window.YosoDataService = { league: {
+    requestJoin, listMyClubs: async () => [h.club], listMyJoinRequests: async () => [],
+  } };
+  return { ...h, destination, saved: () => saved, request: () => h.click("request", destination.league_id) };
+}
+
+const receipt = { request_id: "request-2", request_status: "pending", league_name: "招待先" };
+
+test("a missing join service or unconfirmed receipt keeps the invitation available", async () => {
+  for (const service of [undefined, async () => null, async () => ({}), async () => ({ ...receipt, request_status: "rejected" })]) {
+    const h = joinHarness(service);
+    await h.request();
+    assert.equal(h.context.clubPathwayState.messageKind, "error");
+    assert.doesNotMatch(h.markup(), /参加申請しました/);
+    assert.match(h.markup(), /JOIN42/);
+    assert.ok(h.saved());
+  }
+});
+
+test("double-tapping join sends one request and consumes the confirmed link without removing unrelated URL state", async () => {
+  let sends = 0;
+  const h = joinHarness(async () => { sends++; return receipt; });
+  await Promise.all([h.request(), h.request()]);
+  assert.equal(sends, 1);
+  assert.match(h.markup(), /参加申請しました/);
+  assert.equal(h.saved(), null);
+  assert.equal(h.context.clubEntryFields.inviteCode, "");
+  assert.equal(h.context.window.location.href, "https://example.test/app/?lang=ja#home");
+});
+
+test("late join completion cannot consume another user's invitation or display a success", async () => {
+  for (const result of [() => receipt, () => { throw Error("previous user error"); }]) {
+    const h = joinHarness(async () => result());
+    const pending = h.request();
+    h.setUser({ id: "other", clubRole: "member" });
+    h.context.clubPathwayState = { ...h.context.clubPathwayState, busy: false, message: "new form" };
+    await pending;
+    assert.equal(h.context.clubPathwayState.message, "new form");
+    assert.ok(h.saved());
+  }
+});
+
+test("already joined and pending clubs offer no second application from search or invite", async () => {
+  const h = joinHarness(async () => receipt);
+  h.context.clubPathwayState.myRequests = [{ ...h.destination, request_status: "pending" }];
+  h.context.clubPathwayState.searchResults = [h.club];
+  assert.doesNotMatch(h.markup(), /data-club-action="request"/);
+  assert.match(h.markup(), /承認待ち/);
+  assert.match(h.markup(), /参加中/);
+});
+
+test("consuming a link leaves another tab's newer stored invitation intact", async () => {
+  const h = joinHarness(async () => receipt);
+  h.context.localStorage.getItem = () => JSON.stringify({ code: "NEXT42" });
+  await h.request();
+  assert.ok(h.saved());
+  assert.match(h.markup(), /参加申請しました/);
+});
+
+test("a delayed invitation lookup cannot clear the next account's form or busy state", async () => {
+  const h = joinHarness(async () => receipt);
+  const c = h.context;
+  c.window.YosoDataService.league.lookupClubInvite = async () => h.destination;
+  const pending = h.click("lookup-invite");
+  h.setUser({ id: "other" });
+  c.clubPathwayState = { ...c.clubPathwayState, message: "new form", inviteMatch: null, busy: true };
+  await pending;
+  assert.equal(c.clubPathwayState.busy, true);
+  assert.equal(c.clubPathwayState.message, "new form");
+  assert.equal(c.clubPathwayState.inviteMatch, null);
+});
+
+function reviewHarness(response) {
+  const h = harness();
+  const c = h.context;
+  c.formatDateTime = String;
+  c.clubPathwayState.pendingRequests = [{ request_id: "r1", requester_id: "p1", league_id: "club-1" }];
+  c.window.YosoDataService = { league: {
+    reviewJoinRequest: response && (async () => response),
+    listMyClubs: async () => [h.club], listPendingJoinRequests: async () => [],
+  } };
+  return { ...h, review: (approve) => c.handleClubPathwayAction({
+    dataset: { clubAction: "review", clubRequestId: "r1", clubApprove: String(approve) },
+    closest: () => null,
+  }) };
+}
+
+test("club review requires a matching request, club, applicant and decision", async () => {
+  const ok = { league_id: "club-1", requester_id: "p1", request_id: "r1", request_status: "approved" };
+  for (const response of [null, {}, { ...ok, request_id: "other" }, { ...ok, requester_id: "other" },
+    { ...ok, league_id: "other" }, { ...ok, request_status: "rejected" }]) {
+    const h = reviewHarness(response);
+    await h.review(true);
+    assert.equal(h.context.clubPathwayState.messageKind, "error");
+    assert.doesNotMatch(h.markup(), /承認しました/);
+  }
+  for (const approve of [true, false]) {
+    const h = reviewHarness({ ...ok, request_status: approve ? "approved" : "rejected" });
+    await h.review(approve);
+    assert.match(h.markup(), approve ? /承認しました/ : /拒否しました/);
+  }
+});
+
+test("a failed invite lookup clears the previous destination before accepting a request", async () => {
+  let sent = false;
+  const h = joinHarness(async () => { sent = true; return receipt; });
+  h.context.window.YosoDataService.league.lookupClubInvite = async () => { throw Error("offline"); };
+  await h.context.handleClubPathwayAction({
+    dataset: { clubAction: "lookup-invite" },
+    closest: () => ({ querySelector: () => ({ value: "OTHER4" }) }),
+  });
+  assert.equal(h.context.clubPathwayState.inviteMatch, null);
+  await h.request();
+  assert.equal(sent, false);
+  assert.ok(h.saved());
+});
+
+test("admin review cannot act on a request from another club", async () => {
+  const h = reviewHarness(null);
+  const c = h.context;
+  let sends = 0;
+  c.window.YosoDataService.league.reviewJoinRequest = async () => { sends++; };
+  c.clubPathwayState.pendingRequests[0].league_id = "other-club";
+  await h.review(true);
+  assert.equal(sends, 0);
+});
+
+test("pending reviews belong only to the active club, even after a failed refresh", async () => {
+  const h = reviewHarness(null);
+  const c = h.context;
+  const second = { ...h.club, league_id: "club-2", league_name: "新クラブ" };
+  c.clubPathwayState.myClubs.push(second);
+  c.onlineLeagueId = second.league_id;
+  assert.doesNotMatch(h.markup(), /data-club-action="review"/);
+  const league = c.window.YosoDataService.league;
+  league.listMyClubs = async () => [h.club, second];
+  league.listPendingJoinRequests = async () => { throw Error("offline"); };
+  assert.equal(await c.refreshClubPathwayData(), false);
+  assert.equal(c.clubPathwayState.pendingRequests.length, 0);
+  league.listPendingJoinRequests = async () => [{ request_id: "r2", requester_id: "p2" }];
+  assert.equal(await c.refreshClubPathwayData(), true);
+  assert.match(h.markup(), /data-club-request-id="r2"/);
+  assert.equal(c.clubPathwayState.pendingRequests[0].league_id, "club-2");
+  c.onlineLeagueId = h.club.league_id;
+  assert.doesNotMatch(h.markup(), /data-club-action="review"/);
+});
+
+test("a search application keeps the unrelated pending link", async () => {
+  const h = joinHarness(async () => receipt);
+  const c = h.context;
+  c.clubPathwayState.inviteMatch = null;
+  c.clubPathwayState.searchResults = [h.destination];
+  await h.request();
+  assert.match(h.markup(), /参加申請しました/);
+  assert.ok(h.saved());
+  assert.equal(c.clubEntryFields.inviteCode, "JOIN42");
+});
