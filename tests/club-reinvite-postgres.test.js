@@ -1,5 +1,5 @@
 const { spawnSync } = require("node:child_process");
-const { visit } = require("./support/reinvite-browser.cjs");
+const { visit, verifySwitch } = require("./support/reinvite-browser.cjs");
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { available, disposableDatabase } = require("./support/postgres.cjs");
@@ -27,6 +27,9 @@ const membership = "SELECT membership_role FROM public.list_my_clubs()";
 const history = "SELECT request_id||':'||request_status FROM public.list_my_club_join_requests()";
 
 const candidates = `SELECT prior FROM reinvite.candidates('${club}')`;
+const sent = (league) => `SELECT invitation FROM reinvite.owner_panel('${league}') WHERE invitation IS NOT NULL`;
+const receipt = (key) => `SELECT reinvite.receipt('${key}')`;
+const withdraw = (key) => `SELECT reinvite.cancel('${key}',true)`;
 const inbox = "SELECT invitation FROM reinvite.inbox()";
 const pending = `SELECT request_id FROM public.list_pending_club_join_requests('${club}')`;
 const remove = (user) => `SELECT public.remove_club_member('${club}','${user}')`;
@@ -132,11 +135,18 @@ test("club re-invitation on a disposable copy only", async (t) => {
     assert.equal(actor(db, owner, issue(prior)), key);
     assert.equal(actor(db, visitor, inbox), "");
     assert.equal(actor(db, member, inbox), key);
+    assert.equal(actor(db, owner, sent(club)), key);
+    assert.equal(actor(db, member, sent(club)), "");
+    expectFailure(db, member, withdraw(key));
+    expectFailure(db, owner, cancel(key));
     expectFailure(db, visitor, accept(key));
     expectFailure(db, visitor, cancel(key));
     expectFailure(db, member, request, "23505");
     assert.equal(actor(db, owner, pending), "");
     assert.equal(await race(db, openSession, member, cancel(key), "42501", owner, issue(prior)), key);
+    assert.equal(actor(db, owner, sent(club)), "");
+    assert.equal(actor(db, owner, receipt(key)), "");
+    assert.equal(actor(db, member, receipt(key)), "cancel");
     expectFailure(db, member, accept(key));
     assert.equal(actor(db, owner, candidates), "");
     expectFailure(db, owner, issue(prior));
@@ -144,7 +154,10 @@ test("club re-invitation on a disposable copy only", async (t) => {
     assert.equal(actor(db, owner, candidates), prior);
     const replacement = actor(db, owner, issue(prior));
     assert.notEqual(replacement, key);
-    actor(db, owner, cancel(replacement));
+    assert.equal(await race(db, openSession, owner, withdraw(replacement), "42501", member, accept(replacement)), replacement);
+    assert.equal(actor(db, owner, receipt(replacement)), "withdraw");
+    assert.equal(actor(db, member, receipt(replacement)), "");
+    assert.equal(actor(db, visitor, receipt(replacement)), "");
     expectFailure(db, member, accept(replacement));
     expectFailure(db, owner, issue(prior));
     endCooldown(db, replacement);
@@ -152,6 +165,10 @@ test("club re-invitation on a disposable copy only", async (t) => {
     db(`UPDATE reinvite.offers SET expires_at=now()-interval '1 minute' WHERE id='${expiring}';`);
     assert.equal(actor(db, member, inbox), "");
     expectFailure(db, member, accept(expiring));
+    expectFailure(db, owner, withdraw(expiring));
+    expectFailure(db, member, cancel(expiring));
+    assert.equal(actor(db, owner, sent(club)), "");
+    assert.equal(actor(db, owner, candidates), prior);
     assert.equal(actor(db, member, membership), "");
     assert.equal(original(), snapshot);
   });
@@ -161,11 +178,14 @@ test("club re-invitation on a disposable copy only", async (t) => {
     const hidden = db(`BEGIN;
       UPDATE public.league_members SET role='co_owner' WHERE league_id='${club}' AND user_id='${owner}';
       ${as(owner, failingStatement(issue(prior), "42501"))}
+      ${as(owner, sent(club))}
+      ${as(owner, failingStatement(withdraw(key), "42501"))}
+      ${as(member, failingStatement(cancel(key), "42501"))}
       ${as(member, inbox)}
       ${as(member, failingStatement(accept(key), "42501"))}
       ROLLBACK;`);
     assert.equal(hidden, "");
-    actor(db, owner, cancel(key));
+    actor(db, owner, withdraw(key));
     endCooldown(db, key);
   });
 
@@ -173,6 +193,9 @@ test("club re-invitation on a disposable copy only", async (t) => {
     const invitation = await race(db, openSession, owner, issue(prior));
     const next = await race(db, openSession, member, accept(invitation), "42501");
     assert.notEqual(next, prior);
+    assert.equal(actor(db, member, receipt(invitation)), "accept");
+    assert.equal(actor(db, owner, receipt(invitation)), "");
+    expectFailure(db, owner, withdraw(invitation));
     assert.equal(actor(db, member, inbox), "");
     assert.equal(actor(db, member, membership), "");
     assert.equal(actor(db, member, history), next + ":pending\n" + prior + ":rejected");
@@ -204,6 +227,12 @@ test("mobile re-invitations use selected history, explicit consent and a separat
     .find((name) => spawnSync(name, ["--version"]).status === 0);
   if ((!chrome || !available) && !process.env.GITHUB_ACTIONS) return t.skip("Chrome or PostgreSQL unavailable");
   assert.ok(chrome && available);
+  await t.test("switching clubs invalidates old lists, submissions and confirmations", () => verifySwitch(chrome));
+  await t.test("normal responses", (t) => mobileFlow(t, chrome, false));
+  await t.test("lost responses and delayed commits", (t) => mobileFlow(t, chrome, true));
+});
+
+async function mobileFlow(t, chrome, loseReceipt) {
   const { sql, restoreCopy } = disposableDatabase(t);
   installClubFixture(sql);
   const db = restoreCopy(copyName);
@@ -218,8 +247,8 @@ test("mobile re-invitations use selected history, explicit consent and a separat
       ${as(owner, review(keys.get(visitor), false))}
       COMMIT;`);
   await visit(chrome, { owner: true, action: "ambiguous", width: 320 }, (name) => {
-    assert.equal(name, "candidates");
-    return rows(owner, `candidates('${club}')`);
+    assert.equal(name, "owner_panel");
+    return rows(owner, `owner_panel('${club}')`);
   });
   db(`UPDATE public.profiles SET display_name='<img src=x>'||repeat('W',40) WHERE id='${member}';`);
 
@@ -227,20 +256,42 @@ test("mobile re-invitations use selected history, explicit consent and a separat
     const prior = keys.get(user);
     const target = user === member ? "<img src=x>" : "Visitor";
     const width = user === member ? 320 : 390;
-    await visit(chrome, { owner: true, action: "offer", width, target, loseReceipt: user === member }, (name, args) => {
-      if (name === "candidates") return rows(owner, `candidates('${club}')`);
+    await visit(chrome, { owner: true, action: "offer", width, target, loseReceipt }, (name, args) => {
+      if (name === "owner_panel") return rows(owner, `owner_panel('${club}')`);
       assert.equal(name, "offer");
       assert.equal(args.key, prior);
       return actor(db, owner, issue(prior));
     });
     assert.equal(actor(db, owner, pending), "");
-    const key = actor(db, user, inbox);
+    let key = actor(db, user, inbox);
+    // A competing decline also empties the outbox, but does not prove withdrawal.
+    const unresolved = loseReceipt && user === member;
+    await visit(chrome, { owner: true, action: "withdraw", width, target, loseReceipt, unresolved }, (name, args) => {
+      if (name === "owner_panel") return rows(owner, `owner_panel('${club}')`);
+      assert.equal(args.key, key);
+      if (name === "receipt") {
+        // The delayed withdrawal commits immediately before reconciliation.
+        if (!unresolved) actor(db, owner, withdraw(key));
+        return actor(db, owner, receipt(key));
+      }
+      assert.equal(name, "withdraw");
+      if (!loseReceipt) return actor(db, owner, withdraw(key));
+      if (!unresolved) return null;
+      actor(db, user, cancel(key));
+      expectFailure(db, owner, withdraw(key));
+      return null;
+    });
+    assert.equal(actor(db, user, inbox), "");
+    expectFailure(db, owner, issue(prior));
+    endCooldown(db, key);
+    key = actor(db, owner, issue(prior));
     assert.match(key, /^[0-9a-f-]{36}$/);
     const action = user === member ? "accept" : "cancel";
-    await visit(chrome, { owner: false, action, width, target: "W".repeat(80) }, (name, args) => {
+    await visit(chrome, { owner: false, action, width, loseReceipt, target: "W".repeat(80) }, (name, args) => {
       if (name === "inbox") return rows(user, "inbox()");
-      assert.equal(name, action);
       assert.equal(args.key, key);
+      if (name === "receipt") return actor(db, user, receipt(key));
+      assert.equal(name, action);
       return actor(db, user, user === member ? accept(key) : cancel(key));
     });
     assert.equal(actor(db, user, membership), "");
@@ -256,7 +307,7 @@ test("mobile re-invitations use selected history, explicit consent and a separat
       expectFailure(db, owner, issue(prior));
     }
   }
-});
+}
 
 test("declining one club blocks only that invitation path for exactly 168 hours", (t) => {
   if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL server binaries unavailable");
@@ -283,8 +334,12 @@ test("declining one club blocks only that invitation path for exactly 168 hours"
 
   const declined = actor(db, owner, issue(first));
   const accepted = actor(db, visitor, issue(second));
-  expectFailure(db, owner, cancel(accepted));
-  expectFailure(db, visitor, cancel(declined));
+  assert.equal(actor(db, owner, sent(other)), "");
+  assert.equal(actor(db, visitor, sent(club)), "");
+  assert.equal(actor(db, visitor, sent(other)), accepted);
+  assert.equal(actor(db, owner, sent(club)), declined);
+  expectFailure(db, owner, withdraw(accepted));
+  expectFailure(db, visitor, withdraw(declined));
   actor(db, member, cancel(declined));
   assert.equal(db(`SELECT extract(epoch FROM blocked_until-closed_at) = 604800
     FROM reinvite.offers WHERE id='${declined}';`), "t");

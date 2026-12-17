@@ -24,6 +24,7 @@ CREATE TABLE reinvite.offers (
   issuer uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
   expires_at timestamptz NOT NULL DEFAULT clock_timestamp()+interval '7 days',
   blocked_until timestamptz,
+  decision text CHECK (decision IN ('withdraw','cancel','accept')),
   closed_at timestamptz
 );
 CREATE UNIQUE INDEX one_live_offer ON reinvite.offers(prior_id) WHERE closed_at IS NULL;
@@ -84,20 +85,47 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
     AND o.closed_at IS NULL AND o.expires_at>statement_timestamp()
 $$;
 
-CREATE FUNCTION reinvite.cancel(invitation uuid) RETURNS uuid
+-- One snapshot prevents showing the same decision as both selectable and sent.
+CREATE FUNCTION reinvite.owner_panel(club uuid)
+RETURNS TABLE(prior uuid, display_name text, reviewed_at timestamptz, invitation uuid, expires_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT c.*,NULL::uuid AS invitation,NULL::timestamptz AS expires_at FROM reinvite.candidates(club) c
+  UNION ALL
+  SELECT r.id,p.display_name,r.reviewed_at,o.id,o.expires_at
+  FROM reinvite.offers o JOIN public.league_join_requests r ON r.id=o.prior_id
+  JOIN public.profiles p ON p.id=r.requester_id
+  WHERE r.league_id=club AND public.is_league_owner(club) AND o.issuer=auth.uid()
+    AND o.closed_at IS NULL AND o.expires_at>statement_timestamp()
+  ORDER BY expires_at NULLS LAST, reviewed_at DESC, prior
+$$;
+
+-- Reconcile only the caller's own action. Absence is never proof of success.
+CREATE FUNCTION reinvite.receipt(invitation uuid) RETURNS text
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT o.decision FROM reinvite.offers o JOIN public.league_join_requests r ON r.id=o.prior_id
+  WHERE o.id=invitation AND (
+    (o.decision='withdraw' AND o.issuer=auth.uid() AND public.is_league_owner(r.league_id))
+    OR (o.decision IN ('cancel','accept') AND r.requester_id=auth.uid()))
+$$;
+
+CREATE FUNCTION reinvite.cancel(invitation uuid, withdraw boolean DEFAULT false) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 DECLARE decision_time timestamptz;
 BEGIN
   -- Serialize declines with offer and accept on the same decision first.
   PERFORM 1 FROM public.league_join_requests r JOIN reinvite.offers o ON o.prior_id=r.id
-    WHERE o.id=invitation AND (r.requester_id=auth.uid() OR public.is_league_owner(r.league_id))
+    WHERE o.id=invitation AND ((NOT withdraw AND r.requester_id=auth.uid())
+      OR (withdraw AND o.issuer=auth.uid() AND public.is_league_owner(r.league_id)))
     FOR UPDATE OF r;
   IF NOT FOUND THEN RAISE EXCEPTION 'unavailable' USING ERRCODE='42501'; END IF;
   -- A decline or withdrawal must also stop a stale retry from reissuing.
   decision_time := clock_timestamp();
-  UPDATE reinvite.offers o SET closed_at=decision_time,blocked_until=decision_time+interval '168 hours'
-  FROM public.league_join_requests r WHERE o.id=invitation AND o.closed_at IS NULL AND r.id=o.prior_id
-    AND (r.requester_id=auth.uid() OR public.is_league_owner(r.league_id));
+  UPDATE reinvite.offers o SET closed_at=decision_time,blocked_until=decision_time+interval '168 hours',
+    decision=CASE WHEN withdraw THEN 'withdraw' ELSE 'cancel' END
+  FROM public.league_join_requests r JOIN public.league_members m ON m.league_id=r.league_id
+  WHERE o.id=invitation AND o.closed_at IS NULL AND r.id=o.prior_id AND o.expires_at>decision_time
+    AND m.user_id=o.issuer AND m.role='owner' AND m.membership_status='active'
+    AND ((NOT withdraw AND r.requester_id=auth.uid()) OR (withdraw AND o.issuer=auth.uid()));
   IF NOT FOUND THEN RAISE EXCEPTION 'unavailable' USING ERRCODE='42501'; END IF;
   RETURN invitation;
 END $$;
@@ -115,7 +143,7 @@ BEGIN
      AND user_id=r.requester_id AND membership_status='active') THEN
     RAISE EXCEPTION 'unavailable' USING ERRCODE='42501';
   END IF;
-  UPDATE reinvite.offers o SET closed_at=clock_timestamp()
+  UPDATE reinvite.offers o SET closed_at=clock_timestamp(),decision='accept'
     WHERE o.id=invitation AND o.closed_at IS NULL AND o.expires_at>clock_timestamp()
       AND EXISTS (SELECT FROM public.league_members m WHERE m.league_id=r.league_id
         AND m.user_id=o.issuer AND m.role='owner' AND m.membership_status='active');
@@ -128,6 +156,7 @@ END $$;
 
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA reinvite FROM PUBLIC, anon, authenticated;
 GRANT USAGE ON SCHEMA reinvite TO authenticated;
-GRANT EXECUTE ON FUNCTION reinvite.offer(uuid), reinvite.accept(uuid), reinvite.cancel(uuid),
+GRANT EXECUTE ON FUNCTION reinvite.offer(uuid), reinvite.accept(uuid), reinvite.cancel(uuid,boolean),
+  reinvite.receipt(uuid), reinvite.owner_panel(uuid),
   reinvite.inbox(), reinvite.candidates(uuid) TO authenticated;
 END $fixture$;
