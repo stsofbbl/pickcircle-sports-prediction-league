@@ -7,9 +7,14 @@ const test = require("node:test");
 const appSource = fs.readFileSync(path.join(__dirname, "../app.js"), "utf8");
 const serviceSource = fs.readFileSync(path.join(__dirname, "../js/data-service.js"), "utf8");
 
+const scope = { leagueId: "club-1", userId: "admin" };
+
 function serviceHarness({ user = { id: "admin" }, row = { id: "event-1", status: "archive", archived_at: "now" }, error = null } = {}) {
   const calls = [];
   const query = {
+    delete() { calls.push(["delete"]); return this; },
+    in(key, values) { calls.push(["in", key, Array.from(values)]); return this; },
+    then(resolve) { resolve({ data: row ? [row] : [], error }); },
     update(value) { calls.push(["update", value]); return this; },
     eq(key, value) { calls.push(["eq", key, value]); return this; },
     is(key, value) { calls.push(["is", key, value]); return this; },
@@ -17,16 +22,18 @@ function serviceHarness({ user = { id: "admin" }, row = { id: "event-1", status:
     async maybeSingle() { return { data: row, error }; },
   };
   const window = { YosoSupabase: {
+    config: () => ({ activeLeagueId: scope.leagueId }),
     client: async () => ({ from: (table) => { calls.push(["from", table]); return query; } }),
     sessionUser: async () => user,
   }};
   vm.runInNewContext(serviceSource, { window, localStorage: {} });
-  return { calls, archive: window.YosoDataService.koshien.archiveEvent };
+  return { calls, remove: window.YosoDataService.koshien.deleteEvent, archive: window.YosoDataService.koshien.archiveEvent };
 }
 
 test("archive writes both status and archived_at with finalized precondition", async () => {
   const { calls, archive } = serviceHarness();
-  await archive({ eventId: "event-1" });
+  await archive({ ...scope, eventId: "event-1" });
+  assert.ok(calls.some((x) => x[1] === "league_id" && x[2] === scope.leagueId));
   assert.equal(calls[0][1], "events");
   assert.equal(calls[1][1].status, "archive");
   assert.ok(!Number.isNaN(Date.parse(calls[1][1].archived_at)));
@@ -37,12 +44,12 @@ test("archive writes both status and archived_at with finalized precondition", a
 
 test("archive rejects unauthenticated and stale or unauthorized updates", async () => {
   const noUser = serviceHarness({ user: null });
-  await assert.rejects(noUser.archive({ eventId: "event-1" }), /ログイン/);
+  await assert.rejects(noUser.archive({ ...scope, eventId: "event-1" }), /ログイン/);
   assert.equal(noUser.calls.length, 0);
   const missing = serviceHarness({ row: null });
-  await assert.rejects(missing.archive({ eventId: "event-1" }), /状態が変更されたか/);
+  await assert.rejects(missing.archive({ ...scope, eventId: "event-1" }), /状態が変更されたか/);
   const denied = serviceHarness({ error: { code: "42501", message: "denied" } });
-  await assert.rejects(denied.archive({ eventId: "event-1" }), /denied/);
+  await assert.rejects(denied.archive({ ...scope, eventId: "event-1" }), /denied/);
 });
 
 function actionHarness({ requestedStatus = "archive", confirmed = true, admin = true,
@@ -51,6 +58,9 @@ function actionHarness({ requestedStatus = "archive", confirmed = true, admin = 
   const item = { id: "event-1", name: "大会", status: "finalized", resultFlow: { status: "finalized" } };
   const ctx = {
     state: { activeEventId: "event-1", event: item },
+    onlineLeagueId: scope.leagueId,
+    currentAuthUser: () => ({ id: scope.userId }),
+    onlineKoshienCatalogScope: () => JSON.stringify([scope.userId, scope.leagueId]),
     loadedKoshienOnlineEventId: loadedId,
     isResultFinalized: (value) => value.resultFlow.status === "finalized",
     isClubAdmin: () => admin,
@@ -130,4 +140,93 @@ test("online finalized Koshien DELETE UI has the same guard as the RLS policy", 
   assert.equal(guarded(event("koshien", "finalized", "finalized")), false);
   assert.match(appSource, /isProtectedOnlineKoshienEvent\(event\) \? "" : /);
   assert.match(appSource, /if \(isProtectedOnlineKoshienEvent\(target\)\)/);
+});
+
+test("delete matches only a named, unprotected Koshien event in the selected club", async () => {
+  const { calls, remove } = serviceHarness();
+  const args = { ...scope, eventId: "event-1", confirmationName: "大会" };
+  assert.equal((await remove(args)).ok, true);
+  for (const [key, value] of Object.entries({
+    id: args.eventId, name: args.confirmationName, league_id: scope.leagueId, preset_type: "koshien",
+  })) {
+    assert.ok(calls.some(([op, k, v]) => op === "eq" && k === key && v === value), key);
+  }
+  assert.deepEqual(calls.find(([op]) => op === "in"), ["in", "status", ["draft", "open", "resultWait"]]);
+  assert.ok(calls.some(([op, k, v]) => op === "is" && k === "archived_at" && v === null));
+  await assert.rejects(serviceHarness({ row: null }).remove(args), /削除/);
+});
+
+test("delete and archive reject missing or changed club and session before writing", async () => {
+  for (const change of [{ leagueId: "" }, { leagueId: "club-2" }, { userId: "" }, { userId: "other" }]) {
+    const { calls, archive, remove } = serviceHarness();
+    const args = { ...scope, ...change, eventId: "event-1", confirmationName: "大会" };
+    await assert.rejects(archive(args));
+    await assert.rejects(remove(args));
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("archive ignores a response after switching clubs", async () => {
+  const { ctx, item, calls } = actionHarness();
+  const pending = ctx.archiveOnlineKoshienEvent(item, "archive");
+  ctx.onlineKoshienCatalogScope = () => "another club";
+  await pending;
+  assert.deepEqual(calls.map(([op]) => op), ["confirm", "server"]);
+  assert.equal(calls[1][1].leagueId, scope.leagueId);
+  assert.equal(calls[1][1].userId, scope.userId);
+});
+
+function deleteHarness() {
+  const calls = [];
+  const target = { id: "event-1", templateId: "koshien", name: "大会" };
+  const ctx = {
+    state: { events: [target, { id: "event-2" }], activeEventId: target.id },
+    loadedKoshienOnlineEventId: target.id,
+    onlineLeagueId: scope.leagueId,
+    onlineKoshienCatalogScope: () => "club-1",
+    currentAuthUser: () => ({ id: scope.userId }),
+    isSupabaseAuthEnabled: () => true, isClubAdmin: () => true,
+    isProtectedOnlineKoshienEvent: () => false, baseTemplateId: (id) => id,
+    confirm: () => true, alert: () => calls.push("alert"),
+    setActiveEvent: (id) => { ctx.state.activeEventId = id; },
+    render: () => calls.push("render"),
+    refreshOnlineKoshienCatalog: () => calls.push("refresh"),
+    document: { addEventListener: (_, listener) => { ctx.click = listener; } },
+    window: { YosoDataService: { koshien: { deleteEvent: async (args) => {
+      calls.push({ ...args });
+      return { ok: true, eventId: target.id };
+    } } } },
+  };
+  const start = appSource.indexOf('document.addEventListener("click", async (event) => {', appSource.indexOf("let onlineKoshienArchiveBusy"));
+  const end = appSource.indexOf("els.rankingTabs", start);
+  vm.runInNewContext(appSource.slice(start, end), ctx);
+  const click = () => ctx.click({ target: { closest: (selector) =>
+    selector === "[data-event-delete]" ? { dataset: { eventId: target.id } } : null } });
+  return { ctx, calls, click };
+}
+
+test("delete changes the local list only after a confirmed scoped response", async () => {
+  const { ctx, calls, click } = deleteHarness();
+  await click();
+  assert.deepEqual(calls[0], { ...scope, eventId: "event-1", confirmationName: "大会" });
+  assert.equal(ctx.state.events.length, 1);
+  assert.equal(ctx.state.activeEventId, "event-2");
+  assert.equal(ctx.loadedKoshienOnlineEventId, "");
+  assert.ok(calls.includes("refresh"));
+});
+
+test("missing API, unselected event, wrong response or club change cannot remove local events", async () => {
+  for (const mode of ["missing", "unselected", "wrong", "switched"]) {
+    const { ctx, calls, click } = deleteHarness();
+    if (mode === "missing") ctx.window.YosoDataService = null;
+    if (mode === "unselected") ctx.loadedKoshienOnlineEventId = "";
+    if (mode === "wrong") ctx.window.YosoDataService.koshien.deleteEvent = async () => ({ ok: true, eventId: "other" });
+    const pending = click();
+    if (mode === "switched") ctx.onlineKoshienCatalogScope = () => "club-2";
+    await pending;
+    assert.equal(ctx.state.events.length, 2);
+    assert.equal(ctx.state.activeEventId, "event-1");
+    assert.ok(!calls.includes("render"));
+    if (mode !== "switched") assert.deepEqual(calls, ["alert"]);
+  }
 });

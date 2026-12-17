@@ -844,16 +844,30 @@
     return data;
   }
 
-  async function deleteKoshienEvent({ eventId, confirmationName } = {}) {
+  function requireKoshienManagementScope(user, userId, leagueId) {
+    if (!user?.id || user.id !== userId) throw new Error("オンラインログインを確認してください。");
+    const activeLeagueId = config().activeLeagueId;
+    if (typeof leagueId !== "string" || !leagueId.trim() || (activeLeagueId && activeLeagueId !== leagueId)) {
+      throw new Error("選択中のクラブを再確認してください。");
+    }
+  }
+
+  async function deleteKoshienEvent({ eventId, confirmationName, leagueId, userId } = {}) {
     const normalizedEventId = String(eventId || "").trim();
     const normalizedName = String(confirmationName || "").trim();
     if (!normalizedEventId || !normalizedName) throw new Error("削除対象の大会を確認できませんでした。");
     const supabase = await supabaseClient();
     if (!supabase) throw new Error("Supabase is not configured");
+    const user = await window.YosoSupabase?.sessionUser?.();
+    requireKoshienManagementScope(user, userId, leagueId);
     const { data, error } = await supabase
       .from("events")
       .delete()
       .eq("id", normalizedEventId)
+      .eq("league_id", leagueId)
+      .eq("preset_type", "koshien")
+      .in("status", ["draft", "open", "resultWait"])
+      .is("archived_at", null)
       .eq("name", normalizedName)
       .select("id");
     if (error) throw error;
@@ -1172,15 +1186,17 @@
     };
   }
 
-  async function archiveKoshienEvent({ eventId } = {}) {
+  async function archiveKoshienEvent({ eventId, leagueId, userId } = {}) {
     const normalizedEventId = String(eventId || "").trim();
     if (!normalizedEventId) throw new Error("アーカイブする大会を指定してください。");
     const supabase = await supabaseClient();
     const user = await window.YosoSupabase?.sessionUser?.();
     if (!supabase || !user?.id) throw new Error("オンラインログインが必要です。");
+    requireKoshienManagementScope(user, userId, leagueId);
     const { data, error } = await supabase
       .from("events")
       .update({ status: "archive", archived_at: new Date().toISOString() })
+      .eq("league_id", leagueId)
       .eq("id", normalizedEventId)
       .eq("preset_type", "koshien")
       .eq("status", "finalized")
