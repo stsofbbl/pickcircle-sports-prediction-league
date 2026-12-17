@@ -29,6 +29,8 @@ function harness() {
       inviteMatch: null, searchResults: [], renameLeagueId: "", renameName: null,
       myClubs: clubs, myRequests: [], pendingRequests: [],
     },
+    onlineKoshienContextVersion: 0,
+    onlineKoshienCatalogSequence: 0,
     onlineLeagueId: clubs[0].league_id,
     onlineKoshienEventId: "event-1",
     loadedKoshienOnlineEventId: "event-1",

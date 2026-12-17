@@ -357,6 +357,7 @@ let clubMembershipResumeRefresh = null;
 let lastClubMembershipResumeRefreshAt = 0;
 let lastClubMembershipResumeRefreshUserId = "";
 let pendingKoshienLoadPromise = null;
+let onlineKoshienContextVersion = 0;
 let lastKoshienOnlineLoadUserId = "";
 let koshienPhase2DraftView = { available: false, eventId: "", formalDraftExists: false, loadedFromDb: false, status: "not_ready" };
 let koshienPhase2DraftLoading = false;
@@ -489,13 +490,10 @@ function applyOnlineAuthUser(user) {
   const previousUserId = String(onlineAuthUser?.id || "");
   const nextUserId = String(user?.id || "");
   onlineAuthUser = user || null;
-  if (previousUserId !== nextUserId) {
+  if (!nextUserId || previousUserId !== nextUserId) {
     clubPathwayState.myClubsViewerId = "";
-    loadedKoshienOnlineEventId = "";
-    lastKoshienOnlineLoadUserId = "";
-    onlineKoshienCatalogSequence++;
-    onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
-    onlineKoshienSelectionBusy = "";
+    onlineLeagueId = "";
+    invalidateOnlineKoshienLoads();
   }
 }
 
@@ -526,19 +524,7 @@ async function handleSupabaseAuthEvent(event) {
   if (event === "SIGNED_OUT") {
     applyOnlineAuthUser(null);
     onlineLeagueId = "";
-    onlineKoshienEventId = "";
-    onlineLeagueMembers = [];
-    onlineLeagueAdminMessage = "";
-    loadedKoshienOnlineEventId = "";
-    onlineKoshienCatalogSequence++;
-    onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
-    onlineKoshienSelectionBusy = "";
     clubPathwayState = { ...clubPathwayState, ...clubEntryFields, message: "", searchResults: [], inviteMatch: null, myClubs: [], myClubsViewerId: "", myRequests: [], pendingRequests: [] };
-    lastKoshienOnlineLoadUserId = "";
-    koshienPhase2DraftView = { available: false, eventId: "", formalDraftExists: false, loadedFromDb: false, status: "not_ready" };
-    koshienPhase2DraftMessage = "";
-    koshienLaterPhaseView = { eventId: "", loadedFromDb: false, rounds: {}, teams: [] };
-    koshienLaterPhaseMessage = "";
     renderAuthState();
     render();
     return;
@@ -1720,7 +1706,9 @@ async function saveKoshienOnlineNow({ participantName = currentKoshienParticipan
   if (!userId) return { skipped: true, reason: "Supabase session is not ready" };
   if (!leagueId) return { skipped: true, reason: "league is not ready" };
   const selectedEvent = state.event;
-  const isCurrent = () => currentAuthUser()?.id === userId && onlineLeagueId === leagueId
+  const version = onlineKoshienContextVersion;
+  const isCurrent = () => version === onlineKoshienContextVersion
+    && currentAuthUser()?.id === userId && onlineLeagueId === leagueId
     && state.event === selectedEvent && state.event.id === displayedEventId
     && state.activeEventId === displayedEventId && loadedKoshienOnlineEventId === displayedEventId
     && onlineKoshienEventId === displayedEventId;
@@ -1755,6 +1743,9 @@ async function loadKoshienOnlineState({ force = false, eventId = "" } = {}) {
     && selectedEventId
     && loadedKoshienOnlineEventId === selectedEventId) return null;
   if (pendingKoshienLoadPromise) return pendingKoshienLoadPromise;
+  const version = onlineKoshienContextVersion;
+  const leagueId = onlineLeagueId;
+  const isCurrent = () => version === onlineKoshienContextVersion && currentAuthUser()?.id === userId;
   loadedKoshienOnlineEventId = "";
   loadedKoshienResultRevision = "";
   onlineKoshienLoadState = { status: "loading", reason: "" };
@@ -1766,6 +1757,12 @@ async function loadKoshienOnlineState({ force = false, eventId = "" } = {}) {
         eventId: selectedEventId,
         strictEventId: Boolean(requestedEventId),
       });
+      if (!isCurrent()) return null;
+      if ((snapshot?.ok && (!userId || snapshot.currentUser?.id !== userId
+          || !snapshot.league?.id || snapshot.event?.league_id !== snapshot.league.id))
+          || (leagueId && snapshot?.league?.id && snapshot.league.id !== leagueId)) {
+        throw new Error("利用者またはクラブが一致しません。");
+      }
       if (snapshot?.ok) {
         if (requestedEventId && String(snapshot.event?.id || "") !== requestedEventId) {
           throw new Error("選択した大会と取得結果が一致しませんでした。");
@@ -1778,6 +1775,7 @@ async function loadKoshienOnlineState({ force = false, eventId = "" } = {}) {
           refreshKoshienLaterPhaseState({ renderAfter: false }),
           refreshOnlineKoshienCatalog({ renderAfter: false }),
         ]);
+        if (!isCurrent()) return null;
         loadedKoshienOnlineEventId = String(snapshot.event?.id || "");
         render();
         setConnectionMessage(`Supabaseから甲子園データを読み込みました。${snapshot.predictionsPublic ? "締切後のため他メンバーの予想も取得しています。" : "締切前のため自分の予想だけ取得しています。"}`);
@@ -1788,6 +1786,7 @@ async function loadKoshienOnlineState({ force = false, eventId = "" } = {}) {
           reason: snapshot.reason || "",
         };
         await refreshOnlineKoshienCatalog({ renderAfter: false });
+        if (!isCurrent()) return null;
         renderOnlineTournamentLoadSurfaces();
         setConnectionMessage(koshienLoadSkipMessage(snapshot.reason));
       } else {
@@ -1797,6 +1796,7 @@ async function loadKoshienOnlineState({ force = false, eventId = "" } = {}) {
       }
       return snapshot;
     } catch (error) {
+      if (!isCurrent()) return null;
       loadedKoshienOnlineEventId = "";
       loadedKoshienResultRevision = "";
       onlineKoshienLoadState = { status: "error", reason: "" };
@@ -1805,7 +1805,7 @@ async function loadKoshienOnlineState({ force = false, eventId = "" } = {}) {
       setConnectionMessage("Supabaseから大会データを読み込めませんでした。再試行してください。");
       return null;
     } finally {
-      pendingKoshienLoadPromise = null;
+      if (version === onlineKoshienContextVersion) pendingKoshienLoadPromise = null;
     }
   })();
   return pendingKoshienLoadPromise;
@@ -1824,6 +1824,7 @@ function applyKoshienPhase2DraftResponse(response, eventId = state.event?.id) {
 }
 
 async function refreshKoshienPhase2DraftState({ renderAfter = true } = {}) {
+  const version = onlineKoshienContextVersion;
   const service = window.YosoDataService?.koshien;
   const requestedEventId = String(state.event?.id || "");
   if (baseTemplateId(state.event?.templateId) !== "koshien" || !state.event?.id || !service?.loadPhase2DraftState) {
@@ -1843,12 +1844,13 @@ async function refreshKoshienPhase2DraftState({ renderAfter = true } = {}) {
   if (renderAfter) render();
   try {
     const response = await service.loadPhase2DraftState(requestedEventId);
-    if (String(state.event?.id || "") !== requestedEventId) return koshienPhase2DraftView;
+    if (version !== onlineKoshienContextVersion || String(state.event?.id || "") !== requestedEventId) return koshienPhase2DraftView;
     applyKoshienPhase2DraftResponse(response, requestedEventId);
     koshienPhase2DraftMessage = "";
     koshienPhase2DraftMessageKind = "";
     return koshienPhase2DraftView;
   } catch (error) {
+    if (version !== onlineKoshienContextVersion || String(state.event?.id || "") !== requestedEventId) return;
     console.warn("Koshien phase 2 draft load failed", error);
     koshienPhase2DraftView = {
       available: false,
@@ -1861,8 +1863,10 @@ async function refreshKoshienPhase2DraftState({ renderAfter = true } = {}) {
     koshienPhase2DraftMessageKind = "error";
     return koshienPhase2DraftView;
   } finally {
-    koshienPhase2DraftLoading = false;
-    if (renderAfter) render();
+    if (version === onlineKoshienContextVersion) {
+      koshienPhase2DraftLoading = false;
+      if (renderAfter) render();
+    }
   }
 }
 
@@ -1881,6 +1885,7 @@ function applyKoshienLaterPhaseResponse(response, eventId = state.event?.id) {
 }
 
 async function refreshKoshienLaterPhaseState({ renderAfter = true } = {}) {
+  const version = onlineKoshienContextVersion;
   const service = window.YosoDataService?.koshien;
   const eventId = String(state.event?.id || "");
   if (!eventId || !currentAuthUser() || !service?.loadLaterPhaseState) {
@@ -1892,18 +1897,21 @@ async function refreshKoshienLaterPhaseState({ renderAfter = true } = {}) {
   if (renderAfter) render();
   try {
     const response = await service.loadLaterPhaseState(eventId);
-    if (String(state.event?.id || "") !== eventId) return koshienLaterPhaseView;
+    if (version !== onlineKoshienContextVersion || String(state.event?.id || "") !== eventId) return koshienLaterPhaseView;
     applyKoshienLaterPhaseResponse(response, eventId);
     koshienLaterPhaseMessage = "";
     koshienLaterPhaseMessageKind = "";
   } catch (error) {
+    if (version !== onlineKoshienContextVersion || String(state.event?.id || "") !== eventId) return;
     console.warn("Koshien later phase load failed", error);
     koshienLaterPhaseView = { eventId, loadedFromDb: false, rounds: {}, teams: [], error: true };
     koshienLaterPhaseMessage = "後半フェーズを読み込めませんでした。最新状態を再取得してください。";
     koshienLaterPhaseMessageKind = "error";
   } finally {
-    koshienLaterPhaseLoading = false;
-    if (renderAfter) render();
+    if (version === onlineKoshienContextVersion) {
+      koshienLaterPhaseLoading = false;
+      if (renderAfter) render();
+    }
   }
   return koshienLaterPhaseView;
 }
@@ -2952,6 +2960,28 @@ function setClubPathwayMessage(message = "", kind = "") {
   renderClubPathways();
 }
 
+function invalidateOnlineKoshienLoads() {
+  onlineKoshienContextVersion++;
+  koshienOnlineRankingView = { eventId: "", loadedFromDb: false, members: [], players: [], scores: [] };
+  onlineLeagueMembers = [];
+  onlineLeagueAdminMessage = "";
+  koshienPhase2DraftView = { available: false, eventId: "", formalDraftExists: false, loadedFromDb: false, status: "not_ready" };
+  koshienPhase2DraftMessage = "";
+  koshienLaterPhaseView = { eventId: "", loadedFromDb: false, rounds: {}, teams: [] };
+  koshienLaterPhaseMessage = "";
+  pendingKoshienLoadPromise = null;
+  onlineKoshienEventId = "";
+  loadedKoshienOnlineEventId = "";
+  loadedKoshienResultRevision = "";
+  lastKoshienOnlineLoadUserId = "";
+  onlineKoshienLoadState = { status: "unavailable", reason: "" };
+  onlineKoshienCatalogSequence++;
+  onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
+  onlineKoshienSelectionBusy = "";
+  koshienPhase2DraftLoading = false;
+  koshienLaterPhaseLoading = false;
+}
+
 function saveActiveClub(club) {
   const leagueId = String(club?.league_id || "");
   if (!leagueId) return;
@@ -2970,10 +3000,7 @@ function saveActiveClub(club) {
     leagueId: club.invite_code || "",
   });
   onlineLeagueId = leagueId;
-  if (leagueChanged) {
-    onlineKoshienEventId = "";
-    loadedKoshienOnlineEventId = "";
-  }
+  if (leagueChanged) invalidateOnlineKoshienLoads();
   lastKoshienOnlineLoadUserId = "";
 }
 
@@ -3204,7 +3231,7 @@ async function handleClubPathwayAction(button) {
       if (confirmationName === null) return;
       await league?.deleteClub?.({ leagueId: activeClub?.league_id, confirmationName });
       onlineLeagueId = "";
-      onlineKoshienEventId = "";
+      invalidateOnlineKoshienLoads();
       window.YosoSupabase?.saveConfig?.({ activeLeagueId: "", inviteCode: "", leagueName: state.leagueName });
       clubPathwayState.message = "クラブを削除しました。";
     }
@@ -3350,22 +3377,27 @@ async function selectOnlineKoshienCatalogEvent(eventId) {
     ? onlineKoshienCatalog.rows.find((item) => String(item.id) === id)
     : null;
   if (!id || !row || pendingKoshienLoadPromise || onlineKoshienSelectionBusy) return false;
+  const version = onlineKoshienContextVersion;
   onlineKoshienSelectionBusy = id;
   renderDashboard();
   try {
     const snapshot = await loadKoshienOnlineState({ force: true, eventId: id });
+    if (version !== onlineKoshienContextVersion) return false;
     if (!snapshot?.ok || String(snapshot.event?.id || "") !== id
       || String(state.activeEventId || "") !== id) {
       throw new Error("選択した大会を読み込めませんでした。大会一覧を更新してください。");
     }
     return true;
   } catch (error) {
+    if (version !== onlineKoshienContextVersion) return false;
     window.alert(error?.message || "大会を読み込めませんでした。");
     await refreshOnlineKoshienCatalog({ renderAfter: false });
     return false;
   } finally {
-    onlineKoshienSelectionBusy = "";
-    renderDashboard();
+    if (version === onlineKoshienContextVersion) {
+      onlineKoshienSelectionBusy = "";
+      renderDashboard();
+    }
   }
 }
 

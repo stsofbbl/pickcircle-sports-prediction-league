@@ -32,6 +32,8 @@ function harness({ listMyClubs, listMyJoinRequests }) {
       myRequests: [{ request_status: "pending", league_name: "予想クラブ" }],
       pendingRequests: [],
     },
+    onlineKoshienContextVersion: 0,
+    onlineKoshienCatalogSequence: 0,
     onlineLeagueId: "",
     onlineKoshienEventId: "",
     loadedKoshienOnlineEventId: "",
@@ -97,4 +99,18 @@ test("refresh failure stays visible and never claims membership success", async 
   assert.equal(h.onlineLoads(), 0);
   assert.equal(h.context.clubPathwayState.message, "通信に失敗しました");
   assert.equal(h.context.clubPathwayState.messageKind, "error");
+});
+
+test("automatic club recovery leaves a retry action when no tournament request starts", async () => {
+  const h = harness({
+    listMyClubs: async () => [{ league_id: "club-1", league_name: "予想クラブ", membership_role: "member" }],
+    listMyJoinRequests: async () => [],
+  });
+  h.context.onlineKoshienLoadState = { status: "unavailable", reason: "league is not ready" };
+  await h.context.refreshClubPathwayData({ renderAfter: false });
+  assert.equal(h.onlineLoads(), 0);
+  h.context.escapeAttr = h.context.escapeHtml = String;
+  const view = h.context.onlineTournamentLoadView();
+  assert.equal(view.status, "unavailable");
+  assert.match(h.context.onlineTournamentLoadMarkup(view), /data-online-tournament-retry/);
 });

@@ -60,7 +60,8 @@ function createSyncHarness({ loadedEventId = "", loadSnapshot, refreshError = nu
           loadSnapshot: loadSnapshot || (async () => ({
             ok: true,
             currentUser: { id: "user-id" },
-            event: { id: "event-id" },
+            league: { id: "league-id" },
+            event: { id: "event-id", league_id: "league-id" },
             predictions: [],
             results: null,
           })),
@@ -78,6 +79,10 @@ function createSyncHarness({ loadedEventId = "", loadSnapshot, refreshError = nu
     queueKoshienOnlineSave() {
       saveCalls.push({ automatic: true });
     },
+    onlineAuthUser: { id: "user-id" },
+    clubPathwayState: {},
+    onlineKoshienCatalogSequence: 0,
+    onlineKoshienContextVersion: 0,
     onlineLeagueId: "league-id",
     onlineKoshienEventId: "event-id",
     loadedKoshienOnlineEventId: loadedEventId,
@@ -88,6 +93,8 @@ function createSyncHarness({ loadedEventId = "", loadSnapshot, refreshError = nu
   });
 
   vm.runInContext([
+    section("function invalidateOnlineKoshienLoads", "\nfunction saveActiveClub"),
+    section("function applyOnlineAuthUser", "\nasync function bootstrapSupabaseAuth"),
     section("function persist()", "\nfunction saveLocalStateOnly"),
     section("function saveLocalStateOnly()", "\nasync function saveKoshienOnlineNow"),
     section("async function saveKoshienOnlineNow", "\nasync function loadKoshienOnlineState"),
@@ -201,4 +208,80 @@ test("a late save cannot mark another viewer, club or reloaded event as synced",
     assert.equal((await pending).skipped, true);
     assert.equal(context.state.connection.lastSyncAt, undefined);
   }
+});
+
+test("an earlier login cannot replace a newer load or unlock saving after switching back", async () => {
+  const pending = [];
+  const { context, saveCalls } = createSyncHarness({
+    loadSnapshot: () => new Promise(resolve => pending.push(resolve)),
+  });
+  context.currentAuthUser = () => context.onlineAuthUser;
+  const old = context.loadKoshienOnlineState({ force: true });
+  context.applyOnlineAuthUser({ id: "second" });
+  context.applyOnlineAuthUser({ id: "user-id" });
+  const fresh = context.loadKoshienOnlineState({ force: true });
+  assert.equal(pending.length, 2);
+  const row = id => ({ ok: true, currentUser: { id: "user-id" }, league: { id: "league-id" }, event: { id, league_id: "league-id" } });
+  pending[0](row("stale"));
+  assert.equal(await old, null);
+  assert.notEqual(context.state.event.id, "stale");
+  assert.ok(context.pendingKoshienLoadPromise);
+  assert.equal((await context.saveKoshienOnlineNow()).skipped, true);
+  assert.deepEqual(saveCalls, []);
+  pending[1](row("fresh"));
+  await fresh;
+  assert.equal(context.loadedKoshienOnlineEventId, "fresh");
+});
+
+test("a different viewer or club cannot supply the loaded event", async () => {
+  for (const mismatch of [
+    { currentUser: { id: "other" } }, { league: { id: "other" } },
+    { league: { id: "other" }, event: { id: "foreign", league_id: "other" } },
+  ]) {
+    const { context } = createSyncHarness({
+      loadSnapshot: async () => ({
+        ok: true, currentUser: { id: "user-id" }, league: { id: "league-id" },
+        event: { id: "foreign", league_id: "league-id" }, ...mismatch,
+      }),
+    });
+    assert.equal(await context.loadKoshienOnlineState({ force: true }), null);
+    assert.equal(context.loadedKoshienOnlineEventId, "");
+    assert.notEqual(context.state.event.id, "foreign");
+  }
+});
+
+test("switching users while phases load keeps the save gate closed", async () => {
+  const { context } = createSyncHarness();
+  context.currentAuthUser = () => context.onlineAuthUser;
+  context.refreshKoshienPhase2DraftState = async () => context.applyOnlineAuthUser({ id: "second" });
+  assert.equal(await context.loadKoshienOnlineState({ force: true }), null);
+  assert.equal(context.loadedKoshienOnlineEventId, "");
+});
+
+test("late responses for the same event cannot overwrite a new viewer's phase state", async () => {
+  const { context } = createSyncHarness();
+  vm.runInContext([
+    section("async function refreshKoshienPhase2DraftState", "\nfunction applyKoshienLaterPhaseResponse"),
+    section("async function refreshKoshienLaterPhaseState", "\nfunction createKoshienPhase2RequestId"),
+  ].join("\n"), context);
+  const applied = [];
+  context.applyKoshienPhase2DraftResponse = () => applied.push("draft");
+  context.applyKoshienLaterPhaseResponse = () => applied.push("later");
+  const service = context.window.YosoDataService.koshien;
+  service.loadPhase2DraftState = async () => ({});
+  service.loadLaterPhaseState = async () => { throw new Error("old request"); };
+  const draft = context.refreshKoshienPhase2DraftState({ renderAfter: false });
+  const later = context.refreshKoshienLaterPhaseState({ renderAfter: false });
+  context.koshienOnlineRankingView = { loadedFromDb: true, eventId: "event-id", scores: [1] };
+  context.applyOnlineAuthUser({ id: "second" });
+  assert.equal(context.koshienOnlineRankingView.loadedFromDb, false);
+  assert.equal(context.koshienOnlineRankingView.scores.length, 0);
+  assert.equal(context.onlineKoshienLoadState.status, "unavailable");
+  context.koshienPhase2DraftLoading = true;
+  context.koshienLaterPhaseLoading = true;
+  await Promise.all([draft, later]);
+  assert.deepEqual(applied, []);
+  assert.equal(context.koshienLaterPhaseMessage, "");
+  assert.equal(context.koshienPhase2DraftLoading, true);
+  assert.equal(context.koshienLaterPhaseLoading, true);
 });
