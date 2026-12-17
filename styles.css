@@ -1522,6 +1522,7 @@ input[type="number"],
 }
 
 .club-pathway-panel {
+  overflow-wrap: anywhere;
   display: grid;
   gap: 12px;
   margin-top: 12px;
