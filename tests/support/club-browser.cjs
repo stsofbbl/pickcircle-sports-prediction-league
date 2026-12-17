@@ -131,7 +131,8 @@ async function browse(chrome, scenario, rpc) {
     await closed;
     clearTimeout(stop);
     server.close();
-    fs.rmSync(profile, { force: true, recursive: true });
+    // Chrome child processes may finish a profile write just after the parent exits.
+    await fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 6, retryDelay: 125 });
   }
 }
 
