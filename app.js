@@ -3424,6 +3424,37 @@ function hasPendingClubMembershipRequest() {
   return clubPathwayState.myRequests.some((request) => request.request_status === "pending");
 }
 
+function newClubDecisions(previous, requests, clubs) {
+  const pending = new Map(previous.filter((row) => row.request_status === "pending")
+    .map((row) => [row.request_id, row.league_id]));
+  const memberships = new Map(clubs.map((club) => [club.league_id, club]));
+  return requests.filter((row) => row.request_status !== "pending" && pending.get(row.request_id) === row.league_id)
+    .map((row) => ({ row, club: memberships.get(row.league_id) }));
+}
+
+// A review may commit between the membership and history reads. Recheck once,
+// only for a new approval that has not yet appeared in the membership list.
+function needsClubConfirmation(previous, requests, clubs) {
+  return newClubDecisions(previous, requests, clubs).some(({ row, club }) => !club && row.request_status === "approved");
+}
+
+function clubDecisionMessage(previous, firstClubMessage = "") {
+  const { myClubs, myRequests } = clubPathwayState;
+  const activeId = activeClubRecord()?.league_id;
+  const messages = [];
+  for (const { row, club } of newClubDecisions(previous, myRequests, myClubs)) {
+    if (!club && row.request_status === "rejected") {
+      messages.push(`「${row.league_name}」への参加申請は承認されませんでした。クラブの管理者にご確認ください。`);
+    } else if (club && row.request_status === "approved") {
+      const approved = `「${club.league_name}」への参加が承認されました。`;
+      messages.push(club.league_id === activeId
+        ? firstClubMessage || approved
+        : approved + "「所属クラブを切り替える」から選べます。");
+    }
+  }
+  return messages.join(" ");
+}
+
 function validClubMemberships(clubs) {
   return Array.isArray(clubs) && clubs.every((club) => Boolean(club?.league_id));
 }
@@ -3447,6 +3478,7 @@ async function refreshPendingClubMembershipOnResume() {
   if (typeof league?.listMyClubs !== "function" || typeof league?.listMyJoinRequests !== "function") return false;
 
   const pathway = clubPathwayState;
+  const previous = pathway.myRequests;
   const hadActiveClub = Boolean(activeClubRecord());
   const refreshCurrent = () => clubPathwayState === pathway
     && String(currentAuthUser()?.id || "") === userId;
@@ -3455,13 +3487,17 @@ async function refreshPendingClubMembershipOnResume() {
 
   const request = (async () => {
     try {
-      const [clubs, requests] = await Promise.all([
+      let [clubs, requests] = await Promise.all([
         league.listMyClubs(),
         league.listMyJoinRequests(),
       ]);
-      if (!refreshCurrent() || pathway.busy) return false;
+      if (!refreshCurrent() || pathway.busy || pathway.myRequests !== previous) return false;
       if (!validClubMemberships(clubs) || !validClubRequestHistory(requests)) return false;
 
+      if (needsClubConfirmation(previous, requests, clubs)) {
+        clubs = await league.listMyClubs();
+        if (!refreshCurrent() || pathway.busy || pathway.myRequests !== previous || !validClubMemberships(clubs)) return false;
+      }
       pathway.myClubs = clubs;
       pathway.myClubsViewerId = userId;
       pathway.myRequests = requests;
@@ -3473,15 +3509,16 @@ async function refreshPendingClubMembershipOnResume() {
       const joinedFirstClub = !hadActiveClub && Boolean(activeClub);
       if (joinedFirstClub) {
         await loadKoshienOnlineState({ force: true });
-        if (!refreshCurrent()) return false;
-        pathway.message = `「${activeClub.league_name}」への参加が承認されました。`;
+        if (!refreshCurrent() || pathway.busy || pathway.myRequests !== requests) return false;
+        pathway.message = clubDecisionMessage(previous) || `「${activeClub.league_name}」に参加中です。`;
         pathway.messageKind = "";
         render();
         return true;
       }
 
-      if (!requests.some((item) => item.request_status === "pending")) {
-        pathway.message = "参加申請の状況が更新されました。クラブの参加状況を確認してください。";
+      const decision = clubDecisionMessage(previous);
+      if (decision || !hasPendingClubMembershipRequest()) {
+        pathway.message = decision || "参加申請の状況が更新されました。クラブの参加状況を確認してください。";
         pathway.messageKind = "";
       }
       renderClubPathways();
@@ -3578,19 +3615,23 @@ async function handleClubPathwayAction(button) {
       await reconcileClubJoin(leagueId, isCurrent);
       return;
     } else if (action === "refresh-membership") {
+      const previous = pathway.myRequests;
       const refreshed = await refreshClubPathwayData({ renderAfter: false });
       if (!isCurrent()) return;
       if (!refreshed) throw new Error(clubPathwayState.message || "クラブ情報を取得できませんでした。");
+      if (needsClubConfirmation(previous, pathway.myRequests, pathway.myClubs)) {
+        const confirmed = await refreshClubPathwayData({ renderAfter: false });
+        if (!isCurrent()) return;
+        if (!confirmed) throw new Error("所属を確認できませんでした。再読み込みして参加状況を確認してください。");
+      }
       const activeClub = activeClubRecord();
       const joinedFirstClub = !hadActiveClub && Boolean(activeClub);
-      const stillPending = clubPathwayState.myRequests.some((request) => request.request_status === "pending");
       if (joinedFirstClub) await loadKoshienOnlineState({ force: true });
       if (!isCurrent()) return;
-      clubPathwayState.message = joinedFirstClub
-        ? `「${activeClub.league_name}」に参加しました。受付中の大会を確認できます。`
-        : stillPending
-          ? "参加申請はOwnerの承認待ちです。承認後にもう一度更新してください。"
-          : "クラブの参加状態を更新しました。";
+      const welcome = joinedFirstClub ? `「${activeClub.league_name}」に参加しました。受付中の大会を確認できます。` : "";
+      pathway.message = clubDecisionMessage(previous, welcome) || (hasPendingClubMembershipRequest()
+        ? "参加申請はOwnerの承認待ちです。承認後にもう一度更新してください。"
+        : "クラブの参加状態を更新しました。");
     } else if (action === "create") {
       const club = await league?.createClub?.({ name: readValue("[data-club-create-name]") });
       if (!actionCurrent()) return;

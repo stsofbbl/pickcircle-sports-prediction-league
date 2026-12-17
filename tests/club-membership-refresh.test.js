@@ -151,3 +151,74 @@ test("a lost receipt followed by first membership loads the newly joined club on
   assert.equal(h.context.onlineLeagueId, club.league_id);
   assert.match(h.context.clubPathwayState.message, /参加中/);
 });
+
+test("manual refresh explains a rejection even if another application is pending", async () => {
+  const other = { request_id: "r2", league_id: "club-2", request_status: "pending", league_name: "別クラブ" };
+  const h = harness({
+    listMyClubs: async () => [],
+    listMyJoinRequests: async () => [
+      other, { request_id: "r1", league_id: "club-1", request_status: "rejected", league_name: "予想クラブ" },
+    ],
+  });
+  h.context.clubPathwayState.myRequests.push(other);
+  await h.context.handleClubPathwayAction(h.button);
+  assert.match(h.context.clubPathwayState.message, /「予想クラブ」.*承認されませんでした/);
+  assert.doesNotMatch(h.context.clubPathwayState.message, /別クラブ/);
+  assert.equal(h.context.hasPendingClubMembershipRequest(), true);
+  assert.equal(h.onlineLoads(), 0);
+});
+
+test("a missing request, historical decision or unconfirmed approval cannot announce a new decision", async () => {
+  const row = { request_id: "r1", league_id: "club-1", request_status: "rejected", league_name: "予想クラブ" };
+  for (const rows of [[], [{ ...row, request_id: "old" }], [{ ...row, league_id: "other" }],
+    [{ ...row, request_status: "approved" }]]) {
+    const h = harness({ listMyClubs: async () => [], listMyJoinRequests: async () => rows });
+    await h.context.handleClubPathwayAction(h.button);
+    assert.doesNotMatch(h.context.clubPathwayState.message, /承認され|参加しました/);
+  }
+});
+
+test("approval for a second club points to switching without changing the current club", async () => {
+  const active = { league_id: "club-0", league_name: "既存クラブ", membership_role: "member" };
+  const joined = { league_id: "club-1", league_name: "予想クラブ", membership_role: "member" };
+  const h = harness({
+    listMyClubs: async () => [active, joined],
+    listMyJoinRequests: async () => [{ ...joined, request_id: "r1", request_status: "approved" }],
+  });
+  h.context.onlineLeagueId = active.league_id;
+  h.context.clubPathwayState.myClubs = [active];
+  await h.context.handleClubPathwayAction(h.button);
+  assert.match(h.context.clubPathwayState.message, /「予想クラブ」.*承認されました.*切り替え/);
+  assert.equal(h.context.onlineLeagueId, active.league_id);
+  assert.equal(h.onlineLoads(), 0);
+});
+
+test("a decision made between reads rechecks the club before announcing approval", async () => {
+  const club = { league_id: "club-1", league_name: "予想クラブ", membership_role: "member" };
+  let reads = 0;
+  const h = harness({
+    listMyClubs: async () => ++reads === 1 ? [] : [club],
+    listMyJoinRequests: async () => [{ ...club, request_id: "r1", request_status: "approved" }],
+  });
+  await h.context.handleClubPathwayAction(h.button);
+  assert.equal(reads, 2);
+  assert.equal(h.onlineLoads(), 1);
+  assert.match(h.context.clubPathwayState.message, /「予想クラブ」に参加しました/);
+});
+
+test("an interrupted approval recheck gives recovery instructions without claiming membership", async () => {
+  let reads = 0;
+  const h = harness({
+    listMyClubs: async () => {
+      if (++reads === 1) return [];
+      throw Error("offline");
+    },
+    listMyJoinRequests: async () => [{ request_id: "r1", league_id: "club-1", request_status: "approved", league_name: "予想クラブ" }],
+  });
+  await h.context.handleClubPathwayAction(h.button);
+  assert.equal(reads, 2);
+  assert.equal(h.context.clubPathwayState.messageKind, "error");
+  assert.match(h.context.clubPathwayState.message, /再読み込み/);
+  assert.doesNotMatch(h.context.clubPathwayState.message, /参加しました|offline/);
+  assert.equal(h.onlineLoads(), 0);
+});

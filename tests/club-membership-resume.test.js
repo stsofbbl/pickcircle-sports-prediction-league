@@ -136,3 +136,47 @@ test("resume discards incomplete history and responses racing a manual action", 
     assert.equal(h.pathway.myRequests, original);
   }
 });
+
+test("resume names a newly rejected club, not an older decision", async () => {
+  const rejected = { request_id: "r1", league_id: "club-1", request_status: "rejected", league_name: "予想クラブ" };
+  const h = harness({ clubs: [], requests: [rejected, { ...rejected, request_id: "old", league_id: "other", league_name: "別クラブ" }] });
+  assert.equal(await h.context.refreshPendingClubMembershipOnResume(), true);
+  assert.match(h.pathway.message, /「予想クラブ」.*承認されませんでした/);
+  assert.doesNotMatch(h.pathway.message, /別クラブ/);
+  assert.equal(h.loads(), 0);
+});
+
+test("a late resume cannot overwrite a completed manual decision", async () => {
+  const requests = deferred();
+  const h = harness({ clubs: [], requests: requests.promise });
+  const old = h.pathway.myRequests;
+  const refresh = h.context.refreshPendingClubMembershipOnResume();
+  const manual = [{ ...old[0], request_status: "rejected" }];
+  h.pathway.myRequests = manual;
+  h.pathway.message = "手動更新の結果";
+  requests.resolve(old);
+  assert.equal(await refresh, false);
+  assert.equal(h.pathway.myRequests, manual);
+  assert.equal(h.pathway.message, "手動更新の結果");
+});
+
+test("resume rechecks a just-approved membership once and loads its events", async () => {
+  const club = { league_id: "club-1", league_name: "予想クラブ", membership_role: "member" };
+  const h = harness({ requests: [{ ...club, request_id: "r1", request_status: "approved" }] });
+  let reads = 0;
+  h.context.window.YosoDataService.league.listMyClubs = async () => ++reads === 1 ? [] : [club];
+  assert.equal(await h.context.refreshPendingClubMembershipOnResume(), true);
+  assert.equal(reads, 2);
+  assert.equal(h.loads(), 1);
+  assert.match(h.pathway.message, /「予想クラブ」への参加が承認されました/);
+});
+
+test("an unrelated first membership does not turn a rejected application into an approval", async () => {
+  const h = harness({
+    clubs: [{ league_id: "other", league_name: "別クラブ", membership_role: "member" }],
+    requests: [{ league_id: "club-1", request_id: "r1", request_status: "rejected", league_name: "予想クラブ" }],
+  });
+  assert.equal(await h.context.refreshPendingClubMembershipOnResume(), true);
+  assert.match(h.pathway.message, /「予想クラブ」.*承認されませんでした/);
+  assert.doesNotMatch(h.pathway.message, /承認されました/);
+});
