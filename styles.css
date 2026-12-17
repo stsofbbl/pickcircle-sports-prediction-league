@@ -3338,6 +3338,11 @@ body[data-theme="day"] .match-card.sub-card {
   z-index: 1;
 }
 
+#homeClubLine,
+.online-tournament-state .match-kicker {
+  overflow-wrap: anywhere;
+}
+
 .home-summary {
   display: grid;
   gap: 12px;
