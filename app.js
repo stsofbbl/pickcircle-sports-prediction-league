@@ -280,6 +280,8 @@ const els = {
   newTournamentSport: document.querySelector("#newTournamentSport"),
   newTournamentTemplate: document.querySelector("#newTournamentTemplate"),
   newTournamentDeadline: document.querySelector("#newTournamentDeadline"),
+  onlineTournamentCreateNotice: document.querySelector("#onlineTournamentCreateNotice"),
+  tournamentCreateControls: document.querySelectorAll("[data-tournament-create-control]"),
   saveButton: document.querySelector("#saveButton"),
   rankingTabs: document.querySelector("#rankingTabs"),
   rankingFilterPanel: document.querySelector("#rankingFilterPanel"),
@@ -4939,6 +4941,14 @@ function formatDateTime(value) {
   return date.toLocaleString("ja-JP", { year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 }
 
+function tournamentCreationPolicy({ onlineConnected, hasUser, canManage }) {
+  const onlineBlocked = Boolean(onlineConnected && hasUser);
+  return {
+    canCreate: Boolean(canManage && !onlineBlocked),
+    onlineBlocked,
+  };
+}
+
 function renderTournamentCreateOptions() {
   if (!els.newTournamentTemplate) return;
   const currentValue = els.newTournamentTemplate.value || state.activeTemplate;
@@ -5007,8 +5017,17 @@ function renderTournamentManageList() {
   const events = state.events || [];
   const onlineClubMode = isSupabaseAuthEnabled() && Boolean(currentAuthUser());
   const canManage = !onlineClubMode || isClubAdmin();
-  if (els.settingsNewEventButton) els.settingsNewEventButton.disabled = !canManage;
-  if (els.newEventButton) els.newEventButton.disabled = !canManage;
+  const creationPolicy = tournamentCreationPolicy({
+    onlineConnected: isSupabaseAuthEnabled(),
+    hasUser: Boolean(currentAuthUser()),
+    canManage,
+  });
+  if (els.settingsNewEventButton) els.settingsNewEventButton.disabled = !creationPolicy.canCreate;
+  if (els.newEventButton) els.newEventButton.disabled = !creationPolicy.canCreate;
+  els.tournamentCreateControls?.forEach((control) => { control.disabled = !creationPolicy.canCreate; });
+  if (els.onlineTournamentCreateNotice) {
+    els.onlineTournamentCreateNotice.hidden = !creationPolicy.onlineBlocked;
+  }
   els.tournamentManageList.innerHTML = events.length
     ? events.map((event) => {
       const isActive = event.id === state.activeEventId;
@@ -8251,15 +8270,30 @@ els.participantName?.addEventListener("keydown", (event) => {
   if (event.key === "Enter") els.addParticipantButton.click();
 });
 
+function guardTournamentCreation() {
+  const onlineConnected = isSupabaseAuthEnabled();
+  const hasUser = Boolean(currentAuthUser());
+  const onlineClubMode = onlineConnected && hasUser;
+  const policy = tournamentCreationPolicy({
+    onlineConnected,
+    hasUser,
+    canManage: !onlineClubMode || isClubAdmin(),
+  });
+  if (policy.onlineBlocked) {
+    alert("オンライン大会の新規作成は安全な公開準備中です。現在はクラブの既存大会を選んでください。");
+  }
+  return policy.canCreate;
+}
+
 els.newEventButton?.addEventListener("click", () => {
-  if (isSupabaseAuthEnabled() && currentAuthUser() && !isClubAdmin()) return;
+  if (!guardTournamentCreation()) return;
   const event = createTournamentFromSettings({ fallbackName: templates[state.activeTemplate]?.eventName });
   addAndSelectEvent(event);
   render();
 });
 
 els.settingsNewEventButton?.addEventListener("click", () => {
-  if (isSupabaseAuthEnabled() && currentAuthUser() && !isClubAdmin()) return;
+  if (!guardTournamentCreation()) return;
   const event = createTournamentFromSettings();
   addAndSelectEvent(event);
   render();

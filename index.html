@@ -181,6 +181,7 @@
             <div class="settings-section-head">
               <h3>新規大会作成</h3>
             </div>
+            <p class="field-note" id="onlineTournamentCreateNotice" role="status" hidden>オンライン大会の新規作成は安全な公開準備中です。現在はクラブの既存大会を選んでYOSOをお楽しみください。</p>
             <div class="field">
               <span>ルールプリセット</span>
               <small class="field-note">競技ごとの予想形式を選びます。</small>
@@ -194,11 +195,11 @@
               <div class="event-create-form" aria-label="大会追加フォーム">
                 <label class="field compact-field">
                   <span>大会名</span>
-                  <input id="newTournamentName" type="text" placeholder="例: 夏の甲子園2026" autocomplete="off" />
+                  <input id="newTournamentName" data-tournament-create-control type="text" placeholder="例: 夏の甲子園2026" autocomplete="off" />
                 </label>
                 <label class="field compact-field">
                   <span>競技</span>
-                  <select id="newTournamentSport">
+                  <select id="newTournamentSport" data-tournament-create-control>
                     <option value="baseball">野球</option>
                     <option value="soccer">サッカー</option>
                     <option value="boxing">ボクシング</option>
@@ -208,11 +209,11 @@
                 </label>
                 <label class="field compact-field">
                   <span>予想形式</span>
-                  <select id="newTournamentTemplate"></select>
+                  <select id="newTournamentTemplate" data-tournament-create-control></select>
                 </label>
                 <label class="field compact-field">
                   <span>締切</span>
-                  <input id="newTournamentDeadline" type="datetime-local" />
+                  <input id="newTournamentDeadline" data-tournament-create-control type="datetime-local" />
                 </label>
                 <div class="create-submit-row">
                   <button id="settingsNewEventButton" class="primary-button" type="button">作成</button>
@@ -606,7 +607,7 @@
     <script src="./js/koshien-later-phases.js?v=20260820-1"></script>
     <script src="./js/koshien-later-phase-preview.js"></script>
     <script src="./js/data-service.js?v=20261211-club-switch"></script>
-    <script src="./app.js?v=20261217-event-catalog-invite-share"></script>
+    <script src="./app.js?v=20261217-online-create-guard"></script>
     <script src="./js/koshien-current-stage.js?v=20260723-2"></script>
     <script src="./js/jhbf-result-import.js?v=20260805-1"></script>
     <script src="./js/jhbf-admin-visibility.js?v=20261211-club-invite"></script>
