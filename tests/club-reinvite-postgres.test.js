@@ -1,3 +1,5 @@
+const { spawnSync } = require("node:child_process");
+const { visit } = require("./support/reinvite-browser.cjs");
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { available, disposableDatabase } = require("./support/postgres.cjs");
@@ -24,6 +26,7 @@ const accept = (key) => `SELECT reinvite.accept('${key}')`;
 const membership = "SELECT membership_role FROM public.list_my_clubs()";
 const history = "SELECT request_id||':'||request_status FROM public.list_my_club_join_requests()";
 
+const candidates = `SELECT prior FROM reinvite.candidates('${club}')`;
 const inbox = "SELECT invitation FROM reinvite.inbox()";
 const pending = `SELECT request_id FROM public.list_pending_club_join_requests('${club}')`;
 const remove = (user) => `SELECT public.remove_club_member('${club}','${user}')`;
@@ -42,6 +45,11 @@ function expectFailure(db, user, statement, code = "42501") {
   actor(db, user, failingStatement(statement, code));
 }
 
+function endCooldown(db, key) {
+  assert.equal(db(`UPDATE reinvite.offers SET blocked_until=now()-interval '1 minute'
+    WHERE id='${key}' AND closed_at IS NOT NULL RETURNING id;`), key);
+}
+
 function legacyRemoval(db) {
   db(`INSERT INTO public.league_members(league_id,user_id,role) VALUES ('${club}','${visitor}','member');`);
   actor(db, owner, remove(visitor));
@@ -57,7 +65,7 @@ function legacyRemoval(db) {
 
 // Wait for observed lock contention, not a guessed duration or a second
 // call after the first transaction commits.
-async function race(db, openSession, user, statement, loserCode) {
+async function race(db, openSession, user, statement, loserCode, secondUser = user, secondStatement = statement) {
   const first = openSession(copyName);
   const second = openSession(copyName);
   const both = Promise.all([first.done, second.done]);
@@ -72,8 +80,8 @@ async function race(db, openSession, user, statement, loserCode) {
   try {
     first.input.write(`SET application_name='winner'; BEGIN; ${as(user, statement)}\n`);
     await waitFor("application_name='winner' AND state='idle in transaction' AND query='RESET ROLE;'");
-    const retry = loserCode ? failingStatement(statement, loserCode) : statement;
-    second.input.end(`SET application_name='contender'; BEGIN; ${as(user, retry)} COMMIT;\n`);
+    const retry = loserCode ? failingStatement(secondStatement, loserCode) : secondStatement;
+    second.input.end(`SET application_name='contender'; BEGIN; ${as(secondUser, retry)} COMMIT;\n`);
     await waitFor("application_name='contender' AND cardinality(pg_blocking_pids(pid))>0");
     first.input.end("COMMIT;\n");
     const [winner, contender] = await both;
@@ -111,12 +119,16 @@ test("club re-invitation on a disposable copy only", async (t) => {
 
   db("BEGIN;\n" + apply + "\nCOMMIT;");
   await t.test("legacy members still need approval after the prototype is installed", () => legacyRemoval(db));
-  await t.test("only the owner can offer, only the recipient sees it, either can cancel", () => {
+  await t.test("only the owner can offer, only the recipient sees it, either can cancel", async () => {
     db(`BEGIN; SET LOCAL ROLE anon; ${failingStatement(inbox, "42501")}; ROLLBACK;`);
     expectFailure(db, member, "SELECT 1 FROM reinvite.offers");
     expectFailure(db, member, issue(prior));
     expectFailure(db, visitor, issue(prior));
+    assert.equal(actor(db, visitor, candidates), "");
+    assert.equal(actor(db, member, candidates), "");
+    assert.equal(actor(db, owner, candidates), prior);
     const key = actor(db, owner, issue(prior));
+    assert.equal(actor(db, owner, candidates), "");
     assert.equal(actor(db, owner, issue(prior)), key);
     assert.equal(actor(db, visitor, inbox), "");
     assert.equal(actor(db, member, inbox), key);
@@ -124,12 +136,18 @@ test("club re-invitation on a disposable copy only", async (t) => {
     expectFailure(db, visitor, cancel(key));
     expectFailure(db, member, request, "23505");
     assert.equal(actor(db, owner, pending), "");
-    actor(db, member, cancel(key));
+    assert.equal(await race(db, openSession, member, cancel(key), "42501", owner, issue(prior)), key);
     expectFailure(db, member, accept(key));
+    assert.equal(actor(db, owner, candidates), "");
+    expectFailure(db, owner, issue(prior));
+    endCooldown(db, key);
+    assert.equal(actor(db, owner, candidates), prior);
     const replacement = actor(db, owner, issue(prior));
     assert.notEqual(replacement, key);
     actor(db, owner, cancel(replacement));
     expectFailure(db, member, accept(replacement));
+    expectFailure(db, owner, issue(prior));
+    endCooldown(db, replacement);
     const expiring = actor(db, owner, issue(prior));
     db(`UPDATE reinvite.offers SET expires_at=now()-interval '1 minute' WHERE id='${expiring}';`);
     assert.equal(actor(db, member, inbox), "");
@@ -148,6 +166,7 @@ test("club re-invitation on a disposable copy only", async (t) => {
       ROLLBACK;`);
     assert.equal(hidden, "");
     actor(db, owner, cancel(key));
+    endCooldown(db, key);
   });
 
   await t.test("concurrent offers, consents and reviews have one effect each", async () => {
@@ -169,6 +188,7 @@ test("club re-invitation on a disposable copy only", async (t) => {
 
     actor(db, owner, remove(member));
     expectFailure(db, member, request, "23505");
+    assert.equal(actor(db, owner, candidates), next);
     const secondOffer = actor(db, owner, issue(next));
     const last = actor(db, member, accept(secondOffer));
     assert.equal(actor(db, owner, review(last, false)), "rejected");
@@ -177,4 +197,63 @@ test("club re-invitation on a disposable copy only", async (t) => {
     assert.equal(original(), snapshot);
     assert.equal(sql("SELECT to_regnamespace('reinvite') IS NULL;"), "t");
   });
+});
+
+test("mobile re-invitations use selected history, explicit consent and a separate review", async (t) => {
+  const chrome = process.env.CHROME_BIN || ["google-chrome", "chromium", "chromium-browser"]
+    .find((name) => spawnSync(name, ["--version"]).status === 0);
+  if ((!chrome || !available) && !process.env.GITHUB_ACTIONS) return t.skip("Chrome or PostgreSQL unavailable");
+  assert.ok(chrome && available);
+  const { sql, restoreCopy } = disposableDatabase(t);
+  installClubFixture(sql);
+  const db = restoreCopy(copyName);
+  db("BEGIN;\n" + apply + "\nCOMMIT;");
+  const rows = (user, call) => JSON.parse(actor(db, user, `SELECT coalesce(json_agg(r),'[]') FROM reinvite.${call} r`));
+  const keys = new Map([member, visitor].map((user) => [user, actor(db, user, request)]));
+  // One transaction gives both decisions the same timestamp.
+  db(`BEGIN;
+      UPDATE public.profiles SET display_name='Visitor' WHERE id='${member}';
+      UPDATE public.leagues SET name=repeat('W',80) WHERE id='${club}';
+      ${as(owner, review(keys.get(member), false))}
+      ${as(owner, review(keys.get(visitor), false))}
+      COMMIT;`);
+  await visit(chrome, { owner: true, action: "ambiguous", width: 320 }, (name) => {
+    assert.equal(name, "candidates");
+    return rows(owner, `candidates('${club}')`);
+  });
+  db(`UPDATE public.profiles SET display_name='<img src=x>'||repeat('W',40) WHERE id='${member}';`);
+
+  for (const user of [member, visitor]) {
+    const prior = keys.get(user);
+    const target = user === member ? "<img src=x>" : "Visitor";
+    const width = user === member ? 320 : 390;
+    await visit(chrome, { owner: true, action: "offer", width, target, loseReceipt: user === member }, (name, args) => {
+      if (name === "candidates") return rows(owner, `candidates('${club}')`);
+      assert.equal(name, "offer");
+      assert.equal(args.key, prior);
+      return actor(db, owner, issue(prior));
+    });
+    assert.equal(actor(db, owner, pending), "");
+    const key = actor(db, user, inbox);
+    assert.match(key, /^[0-9a-f-]{36}$/);
+    const action = user === member ? "accept" : "cancel";
+    await visit(chrome, { owner: false, action, width, target: "W".repeat(80) }, (name, args) => {
+      if (name === "inbox") return rows(user, "inbox()");
+      assert.equal(name, action);
+      assert.equal(args.key, key);
+      return actor(db, user, user === member ? accept(key) : cancel(key));
+    });
+    assert.equal(actor(db, user, membership), "");
+    assert.equal(actor(db, user, inbox), "");
+    if (user === member) {
+      const next = actor(db, owner, pending);
+      assert.equal(actor(db, user, history), next + ":pending\n" + prior + ":rejected");
+      assert.equal(actor(db, owner, review(next, true)), "approved");
+      assert.equal(actor(db, user, membership), "member");
+    } else {
+      assert.equal(actor(db, owner, pending), "");
+      assert.equal(actor(db, user, history), prior + ":rejected");
+      expectFailure(db, owner, issue(prior));
+    }
+  }
 });

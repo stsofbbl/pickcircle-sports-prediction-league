@@ -23,11 +23,29 @@ CREATE TABLE reinvite.offers (
   prior_id uuid NOT NULL REFERENCES public.league_join_requests(id) ON DELETE CASCADE,
   issuer uuid NOT NULL REFERENCES public.profiles(id) ON DELETE CASCADE,
   expires_at timestamptz NOT NULL DEFAULT clock_timestamp()+interval '7 days',
+  blocked_until timestamptz,
   closed_at timestamptz
 );
 CREATE UNIQUE INDEX one_live_offer ON reinvite.offers(prior_id) WHERE closed_at IS NULL;
 ALTER TABLE reinvite.offers ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON reinvite.offers FROM PUBLIC, anon, authenticated;
+
+-- Only selectable decisions, scoped to one owned club. Do not return
+-- account IDs, contact details or a reason for an omitted candidate.
+CREATE FUNCTION reinvite.candidates(club uuid)
+RETURNS TABLE(prior uuid, display_name text, reviewed_at timestamptz)
+LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT r.id,p.display_name,r.reviewed_at
+  FROM public.league_join_requests r JOIN public.profiles p ON p.id=r.requester_id
+  WHERE r.league_id=club AND public.is_league_owner(club)
+    AND r.status IN ('approved','rejected') AND r.reviewed_at IS NOT NULL
+    AND NOT EXISTS (SELECT FROM public.league_join_requests q WHERE q.previous_id=r.id)
+    AND NOT EXISTS (SELECT FROM public.league_members m WHERE m.league_id=club
+      AND m.user_id=r.requester_id AND m.membership_status='active')
+    AND NOT EXISTS (SELECT FROM reinvite.offers o WHERE o.prior_id=r.id AND
+      (o.blocked_until>statement_timestamp() OR (o.closed_at IS NULL AND o.expires_at>statement_timestamp())))
+  ORDER BY r.reviewed_at DESC, r.id
+$$;
 
 -- Trial assumptions only: current club owner (not co-owner) issues an
 -- invitation valid for seven days. Existing admin rules govern review.
@@ -39,9 +57,10 @@ DECLARE
   key uuid;
 BEGIN
   SELECT * INTO r FROM public.league_join_requests
-    WHERE id=prior AND status IN ('approved','rejected') AND public.is_league_owner(league_id)
+    WHERE id=prior AND reviewed_at IS NOT NULL AND status IN ('approved','rejected') AND public.is_league_owner(league_id)
     FOR UPDATE;
-  IF NOT FOUND OR EXISTS (SELECT FROM public.league_join_requests WHERE previous_id=prior)
+  IF NOT FOUND OR EXISTS (SELECT FROM reinvite.offers WHERE prior_id=prior AND blocked_until>clock_timestamp())
+    OR EXISTS (SELECT FROM public.league_join_requests WHERE previous_id=prior)
     OR EXISTS (SELECT FROM public.league_members WHERE league_id=r.league_id AND user_id=r.requester_id
                AND membership_status='active') THEN
     RAISE EXCEPTION 'not eligible' USING ERRCODE='42501';
@@ -65,13 +84,20 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
     AND o.closed_at IS NULL AND o.expires_at>statement_timestamp()
 $$;
 
-CREATE FUNCTION reinvite.cancel(invitation uuid) RETURNS void
+CREATE FUNCTION reinvite.cancel(invitation uuid) RETURNS uuid
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
 BEGIN
-  UPDATE reinvite.offers o SET closed_at=clock_timestamp()
+  -- Serialize declines with offer and accept on the same decision first.
+  PERFORM 1 FROM public.league_join_requests r JOIN reinvite.offers o ON o.prior_id=r.id
+    WHERE o.id=invitation AND (r.requester_id=auth.uid() OR public.is_league_owner(r.league_id))
+    FOR UPDATE OF r;
+  IF NOT FOUND THEN RAISE EXCEPTION 'unavailable' USING ERRCODE='42501'; END IF;
+  -- A decline or withdrawal must also stop a stale retry from reissuing.
+  UPDATE reinvite.offers o SET closed_at=clock_timestamp(),blocked_until=clock_timestamp()+interval '7 days'
   FROM public.league_join_requests r WHERE o.id=invitation AND o.closed_at IS NULL AND r.id=o.prior_id
     AND (r.requester_id=auth.uid() OR public.is_league_owner(r.league_id));
   IF NOT FOUND THEN RAISE EXCEPTION 'unavailable' USING ERRCODE='42501'; END IF;
+  RETURN invitation;
 END $$;
 
 CREATE FUNCTION reinvite.accept(invitation uuid) RETURNS uuid
@@ -101,5 +127,5 @@ END $$;
 REVOKE ALL ON ALL FUNCTIONS IN SCHEMA reinvite FROM PUBLIC, anon, authenticated;
 GRANT USAGE ON SCHEMA reinvite TO authenticated;
 GRANT EXECUTE ON FUNCTION reinvite.offer(uuid), reinvite.accept(uuid), reinvite.cancel(uuid),
-  reinvite.inbox() TO authenticated;
+  reinvite.inbox(), reinvite.candidates(uuid) TO authenticated;
 END $fixture$;

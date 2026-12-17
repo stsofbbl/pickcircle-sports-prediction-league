@@ -110,7 +110,6 @@ function installScenario({ user, owner, approve, loseResponse, width, clubName }
 }
 
 async function browse(chrome, scenario, rpc) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yoso-decision-"));
   const routes = new Map();
   const index = read("index.html");
   const { width } = scenario;
@@ -124,6 +123,11 @@ async function browse(chrome, scenario, rpc) {
     routes.set("/" + file, script);
   }
   routes.set("/styles.css", read("styles.css"));
+  return browseFixture(chrome, scenario, rpc, routes);
+}
+
+async function browseFixture(chrome, scenario, rpc, routes) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yoso-decision-"));
   const { promise, resolve, reject } = Promise.withResolvers();
   const server = http.createServer(async (req, res) => {
     try {
@@ -230,4 +234,4 @@ async function verifyClubDecision({ chrome, sql, approve, loseResponse, width })
   assert.ok(reviewed);
 }
 
-module.exports = { verifyClubDecision };
+module.exports = { verifyClubDecision, browseFixture };
