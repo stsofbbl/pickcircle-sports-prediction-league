@@ -1,5 +1,5 @@
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
+const { execFile, spawnSync } = require("node:child_process");
 const { randomBytes, randomInt } = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -23,10 +23,15 @@ function disposableDatabase(t) {
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  function run(name, args, input) {
+  function environment(name) {
     const env = { PATH: process.env.PATH, LC_ALL: "C", HOME: dir };
     if (["psql", "pg_dump", "pg_restore"].includes(name)) env.PGPASSWORD = password;
-    const result = spawnSync(path.join(bin, name), args, { encoding: "utf8", input, timeout: 30000, env });
+    return env;
+  }
+
+  function run(name, args, input) {
+    const result = spawnSync(path.join(bin, name), args,
+      { encoding: "utf8", input, timeout: 30000, env: environment(name) });
     assert.equal(result.status, 0, result.stderr || result.error?.message);
     return result.stdout.trim();
   }
@@ -48,7 +53,20 @@ function disposableDatabase(t) {
     run("pg_restore", [...connection, "--exit-on-error", "--single-transaction", "-d", name, dump]);
     return (input) => sql(input, name);
   }
-  return { sql: (input) => sql(input), restoreCopy };
+  // Keep a transaction open while another real client waits for its row lock.
+  function openSession(database) {
+    assert.match(database, /^[a-z_]+$/);
+    let input;
+    const done = new Promise((resolve, reject) => {
+      const client = execFile(path.join(bin, "psql"), ["-XqAt", "-v", "ON_ERROR_STOP=1", ...connection, "-d", database],
+        { timeout: 20000, env: environment("psql") },
+        (error, stdout, stderr) => error ? reject(new Error(stderr || error.message)) : resolve(stdout.trim()));
+      input = client.stdin;
+      input.on("error", reject);
+    });
+    return { input, done };
+  }
+  return { sql: (input) => sql(input), restoreCopy, openSession };
 }
 
 module.exports = { available, disposableDatabase };
