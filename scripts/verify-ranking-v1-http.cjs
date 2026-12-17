@@ -73,6 +73,34 @@ async function account(name,role,league){
   assert.equal(login.user.id,signup.user.id);
   return {client,storage,uid:login.user.id};
 }
+// Keep the large catalog away from the first club's deadline-sensitive scenarios.
+async function verifyCatalogPages(outsider,member){
+  const catalog=service(outsider.client,outsider.uid,otherClub,null).api;
+  const foreign=service(member.client,member.uid,otherClub,null).api;
+  assert.match(outsider.uid,uuid);
+  sql(`BEGIN;
+    SET LOCAL request.jwt.claim.sub='${outsider.uid}';
+    SET LOCAL ROLE authenticated;
+    DO $seed$ BEGIN
+      FOR i IN 1..101 LOOP
+        PERFORM public.ranking_v1_api_create_draft('${otherClub}',
+          '10002345-0000-4000-8000-'||lpad(i::text,12,'0'),auth.uid(),
+          'Catalog fixture','soccer',now()+interval '1 day','${JSON.stringify(config)}'::jsonb);
+      END LOOP;
+    END $seed$;
+    COMMIT;`);
+  const expected=JSON.parse(sql(`SELECT json_agg(id ORDER BY id) FROM public.events
+    WHERE league_id='${otherClub}' AND preset_type='ranking_v1'`));
+  const page=await catalog.list();
+  assert.equal(page.truncated,true);
+  assert.equal(page.events.length,100);
+  const after=page.events.at(-1).id;
+  const tail=await catalog.list(after);
+  assert.equal(tail.truncated,false);
+  assert.deepEqual(plain([...page.events,...tail.events].map(e=>e.id)),expected);
+  await assert.rejects(foreign.list(after),e=>e?.code==="42501");
+  console.log("PASS: authenticated catalog continuation and cross-club denial via SDK/PostgREST");
+}
 async function main(){
   const [owner,member,outsider]=await Promise.all([account("HTTP owner","owner",club),account("HTTP member","member",club),account("HTTP outsider","owner",otherClub)]);
   const event=randomUUID();
@@ -169,9 +197,11 @@ async function main(){
   const altered=await owner.client.from("scores").update({phase1_score:999}).eq("event_id",event);
   assert.equal(altered.error?.code,"42501");
   assert.deepEqual(plain((await a.api.snapshot()).ranking.map(r=>r.score)),expected);
+  await verifyCatalogPages(outsider,member);
   assert.match(member.uid,uuid);
   sql("UPDATE public.league_members SET membership_status='removed' WHERE league_id='"+club+"' AND user_id='"+member.uid+"'");
   await assert.rejects(m2.api.snapshot(),denied);
+  await assert.rejects(m2.api.list(event),denied);
   assert.equal((await a.api.snapshot()).ranking.length,2);
   await assert.rejects(memberView.refresh(),denied);
   assert.equal(memberView.getState().view,null);
@@ -179,7 +209,7 @@ async function main(){
   ok(await resumed.auth.signOut());
   await assert.rejects(m2.api.snapshot());
   const rpcNames=new Set(wire.filter(w=>w.path.startsWith("/rest/v1/rpc/ranking_v1_api_")).map(w=>w.path.split("/").at(-1)));
-  assert.equal(rpcNames.size,10);
-  console.log("PASS: real GoTrue login + SDK + PostgREST, all 10 RPCs, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
+  assert.equal(rpcNames.size,11);
+  console.log("PASS: real GoTrue login + SDK + PostgREST, 11 RPCs including catalog continuation, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
