@@ -727,13 +727,15 @@ const {mountRankingPanel}=require("./panel.cjs");
 const {deadlineLabel}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const {createCreationJournal}=require("./creation-journal.cjs");
+const emptyFilters=()=>({sport:"",query:""});
+const normalize=value=>value.normalize("NFKC").trim().replace(/\s+/g," ");
 function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUUID(),storage}){
   if(storage===undefined){try{storage=root.ownerDocument.defaultView.sessionStorage;}catch(_){storage=null;}}
   const journal=createCreationJournal(storage);
   const controller=createRankingController({client}),doc=root.ownerDocument;
   // Only keep boundaries and filters in memory. Going back always rechecks membership.
   let pageTrail=[];
-  let sportFilter="",showEventId=false;
+  let filters=emptyFilters(),showEventId=false;
   let context=null,epoch=0,busy=false,mode="catalog",pending=null,message="",panel=null,creationBlocked=false;
   function add(parent,tag,value){const e=doc.createElement(tag);if(value!==undefined)e.textContent=value;parent.append(e);return e;}
   function button(parent,label,action,fn){
@@ -756,11 +758,11 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     }
     finally{if(current(version)){busy=false;render();}}
   }
-  async function catalog(next=pageTrail,filter=sportFilter){
+  async function catalog(next=pageTrail,nextFilters=filters){
     mode="catalog";controller.select(scope());
     await perform(async version=>{
       await controller.list(next.at(-1)?.after);
-      if(current(version)){pageTrail=next;sportFilter=filter;}
+      if(current(version)){pageTrail=next;filters=nextFilters;}
     });
   }
   function selectEvent(id,ambiguous){
@@ -822,48 +824,62 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     });
   }
   function pageControls(list){
-    if(pageTrail.length)button(root,"前のページ","prev-page",()=>{void catalog(pageTrail.slice(0,-1),pageTrail.at(-1).previousSport);});
+    if(pageTrail.length)button(root,"前のページ","prev-page",()=>{void catalog(pageTrail.slice(0,-1),pageTrail.at(-1).filters);});
     if(list.truncated){
       // Use the unfiltered server boundary even if this sport has fewer matches.
       const after=list.items.at(-1).eventId;
-      button(root,"次の100件","next-page",()=>{void catalog([...pageTrail,{after,previousSport:sportFilter}],"");});
+      button(root,"次の100件","next-page",()=>{void catalog([...pageTrail,{after,filters}],emptyFilters());});
     }
   }
   function renderCatalog(items,paged){
+    if(!items.length)return;
     const codes=new Set(items.map(e=>e.sportType));
-    if(!codes.has(sportFilter))sportFilter="";
+    if(!codes.has(filters.sport))filters.sport="";
     const counts=new Map();
     const rows=items.map(event=>{
       const label=event.name+" / "+event.statusLabel+" / "+sportLabel(event.sportType)+" / 締切："+deadlineLabel(event.deadline);
-      const key=label.normalize("NFKC").trim().replace(/\s+/g," ");
+      const key=normalize(label);
       counts.set(key,(counts.get(key)||0)+1);
-      return {event,label,key};
+      return {event,label,key,name:normalize(event.name).toLowerCase(),id:normalize(event.eventId).toLowerCase()};
     });
     const count=doc.createElement("p"),results=doc.createElement("div");
     count.setAttribute("role","status");
-    function display(){
-      results.replaceChildren();
-      for(const {event,label,key} of rows){
-        if(sportFilter&&event.sportType!==sportFilter)continue;
-        const ambiguous=paged||counts.get(key)>1;
-        const title=ambiguous?label+" / 大会ID："+event.eventId:label;
-        button(results,title,"select-event",()=>selectEvent(event.eventId,ambiguous));
-      }
-      count.textContent=results.childElementCount+"件を表示（取得済み"+items.length+"件）";
-    }
+    const search=add(add(root,"label",(paged?"このページの":"")+"大会名・大会IDで検索"),"input");
+    search.dataset.action="search-event";search.type="search";search.maxLength=256;
+    search.autocomplete="off";search.spellcheck=false;search.value=filters.query;
+    let sport=null;
     if(codes.size>1){
-      const filter=add(add(root,"label",paged?"このページを競技で絞り込む":"競技で絞り込む"),"select");
-      filter.dataset.action="filter-sport";
-      add(filter,"option","すべての競技").value="";
-      for(const code of codes)add(filter,"option",sportLabel(code)).value=code;
-      filter.value=sportFilter;
-      filter.addEventListener("change",()=>{
-        if(!root.contains(filter)||busy)return;
-        sportFilter=filter.value;display();
-      });
-      root.append(count);
+      sport=add(add(root,"label",paged?"このページを競技で絞り込む":"競技で絞り込む"),"select");
+      sport.dataset.action="filter-sport";
+      add(sport,"option","すべての競技").value="";
+      for(const code of codes)add(sport,"option",sportLabel(code)).value=code;
+      sport.value=filters.sport;
+      sport.addEventListener("change",update);
     }
-    root.append(results);display();
+    search.addEventListener("input",update);
+    const reset=button(root,"条件を解除","clear-filters",()=>{
+      search.value="";if(sport)sport.value="";
+      update();search.focus();
+    });
+    function update(){
+      if(!root.contains(search)||busy)return;
+      filters={query:search.value,sport:sport?.value||""};
+      const term=normalize(filters.query).toLowerCase();
+      reset.disabled=!filters.sport&&!filters.query;
+      results.replaceChildren();
+      for(const {event,label,key,name,id} of rows){
+        if(filters.sport&&event.sportType!==filters.sport)continue;
+        const matchesId=!!term&&id.includes(term);
+        if(!matchesId&&!name.includes(term))continue;
+        const showId=paged||counts.get(key)>1||matchesId;
+        const title=showId?label+" / 大会ID："+event.eventId:label;
+        button(results,title,"select-event",()=>selectEvent(event.eventId,showId));
+      }
+      count.textContent=results.childElementCount
+        ?results.childElementCount+"件を表示（取得済み"+items.length+"件）"
+        :(paged?"このページに":"")+"該当する大会はありません。条件を解除してお試しください。";
+    }
+    root.append(count,results);update();
   }
   function render(){
     clear();
@@ -897,7 +913,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       add(root,"p","未確認の大会作成があります。新規作成は停止しています。");
       button(root,"未確認の大会作成に戻る","resume-creation",showPending);
     }
-    button(root,"大会一覧を先頭から再取得","reload-catalog",()=>{void catalog([],pageTrail.length?"":sportFilter);});
+    button(root,"条件を解除して先頭から再取得","reload-catalog",()=>{void catalog([],emptyFilters());});
     const list=controller.getState().catalog;
     if(!list)return;
     const paged=pageTrail.length>0||list.truncated;
@@ -915,7 +931,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
   }
   return Object.freeze({
     setContext(next){
-      pageTrail=[];sportFilter="";showEventId=false;
+      pageTrail=[];filters=emptyFilters();showEventId=false;
       epoch++;busy=false;pending=null;message="";mode="catalog";creationBlocked=false;
       controller.select(null);context=next?{actorId:next.actorId,leagueId:next.leagueId,canManage:next.canManage===true}:null;
       if(context?.canManage){
@@ -925,7 +941,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       render();if(context&&!pending)return catalog();
     },
     getState:()=>controller.getState(),
-    dispose(){pageTrail=[];epoch++;context=null;pending=null;busy=false;controller.select(null);clear();}
+    dispose(){pageTrail=[];filters=emptyFilters();epoch++;context=null;pending=null;busy=false;controller.select(null);clear();}
   });
 }
 module.exports={mountRankingWorkspace};

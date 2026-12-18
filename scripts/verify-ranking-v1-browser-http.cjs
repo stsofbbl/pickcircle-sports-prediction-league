@@ -36,6 +36,10 @@ assert.equal(bundle.split("const RELEASE_ENABLED=false;").length,2);
 const enabled=bundle.replace("const RELEASE_ENABLED=false;","const RELEASE_ENABLED=true;");
 const hook=extract("function rankingV1HostContext()","function applyTheme(")+extract("function applyOnlineAuthUser(","async function bootstrapSupabaseAuth(")+extract("function invalidateOnlineKoshienScope(","function captureOnlineKoshienScope()");
 const setup=`
+// Count starts before SDK initialization. Never retain request contents.
+let fixtureFetchCount=0;
+const fixtureFetch=window.fetch.bind(window);
+window.fetch=(...args)=>{fixtureFetchCount++;return fixtureFetch(...args);};
 window.YOSO_SUPABASE_CONFIG={url:location.origin,anonKey:${JSON.stringify(anon)},sdkUrl:"/sdk.js",activeLeagueId:${JSON.stringify(club)},auth:{enabled:true}};
 `;
 const harness=`
@@ -105,6 +109,18 @@ window.fixture={
   return JSON.parse(record).id;
  },
  async open(){await action("review-draft",()=>!!button("open"));await action("open",()=>!!button("save"));return true;},
+ async search(name){
+  const starts=fixtureFetchCount;
+  const field=root.querySelector('[data-action="search-event"]');
+  change(field,name+"-missing");
+  check(!button("select-event"),"search retained unrelated events");
+  change(field,name.toLowerCase());
+  const matches=root.querySelectorAll('[data-action="select-event"]');
+  check(matches.length===1&&matches[0].textContent.includes(name),"member search did not isolate new event");
+  await sleep(0);
+  check(fixtureFetchCount===starts,"search started a fetch");
+  return true;
+ },
  async choose(name){const b=[...root.querySelectorAll('[data-action="select-event"]')].find(e=>e.textContent.includes(name));check(b,"event absent");b.click();await until(()=>!!button("save")||!!button("refresh"),"select event");return true;},
  ids(){return [...root.querySelector('[data-pick="own-0"]').options].map(o=>o.value).filter(Boolean);},
  async save(ids){fill("own",ids);await action("save",()=>root.textContent.includes("保存応答・再取得"));return true;},
@@ -225,7 +241,10 @@ async function browser(){
   const name="Browser E2E "+randomUUID().slice(0,8),deadline=new Date(Date.now()+30000).toISOString();
   await a.call("create",name,deadline);await a.call("open");
   const ids=await a.call("ids");assert.equal(ids.length,4);
-  await m.call("leave");await m.call("enter",name);await m.call("choose",name);
+  await m.call("leave");await m.call("enter",name);
+  await m.call("search",name);
+  await m.call("choose",name);
+  console.log("PASS: authenticated member found the newly opened event without another HTTP request");
   const other=[ids[1],ids[0],ids[3],ids[2]];
   await a.call("save",ids);await m.call("save",other);
   const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner"));
