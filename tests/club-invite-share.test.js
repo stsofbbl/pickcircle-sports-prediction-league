@@ -36,6 +36,13 @@ function harness({ role = "owner", code = "ABCDEF", share, canShare, copy, userI
     },
     isSupabaseAuthEnabled: () => true,
     currentAuthUser: () => user,
+    onlineAuthUser: user,
+    renderAuthState: () => {},
+    activateScopedLocalWorkspace: () => false,
+    captureOnlineKoshienScope: () => ({
+      userId: String(user?.id || ""), configLeagueId: context.onlineLeagueId, leagueId: context.onlineLeagueId,
+    }),
+    isOnlineKoshienScopeCurrent: (scope) => scope.userId === String(user?.id || ""),
     clubRoleLabel: (value) => value,
     escapeHtml: (value) => String(value),
     escapeAttr: (value) => String(value),
@@ -43,6 +50,7 @@ function harness({ role = "owner", code = "ABCDEF", share, canShare, copy, userI
   };
   assert.ok(start >= 0 && end > start);
   vm.runInNewContext(app.slice(start, end), context);
+  context.refreshOnlineKoshienCatalog = async () => {};
   const click = (action, leagueId = club.league_id) => context.handleClubPathwayAction({
     dataset: { clubAction: action, clubLeagueId: leagueId },
     closest: () => ({ querySelector: () => null }),

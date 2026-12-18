@@ -9,7 +9,7 @@ const serviceSource = fs.readFileSync(path.join(__dirname, "../js/data-service.j
 
 const scope = { leagueId: "club-1", userId: "admin" };
 
-function serviceHarness({ user = { id: "admin" }, row = { id: "event-1", status: "archive", archived_at: "now" }, error = null } = {}) {
+function serviceHarness({ user = { id: "admin" }, row = { id: "event-1", league_id: scope.leagueId, preset_type: "koshien", status: "archive", archived_at: "now" }, error = null } = {}) {
   const calls = [];
   const query = {
     delete() { calls.push(["delete"]); return this; },
@@ -228,5 +228,15 @@ test("missing API, unselected event, wrong response or club change cannot remove
     assert.equal(ctx.state.activeEventId, "event-1");
     assert.ok(!calls.includes("render"));
     if (mode !== "switched") assert.deepEqual(calls, ["alert"]);
+  }
+});
+
+test("a mismatched returned club or preset is not accepted as successful deletion or archive", async () => {
+  for (const change of [{ league_id: "different" }, { preset_type: "ranking_v1" }]) {
+    const row = { id: "event-1", league_id: scope.leagueId, preset_type: "koshien",
+      status: "archive", archived_at: "now", ...change };
+    const { remove, archive } = serviceHarness({ row });
+    await assert.rejects(remove({ ...scope, eventId: row.id, confirmationName: "大会" }), /対象大会だけ/);
+    await assert.rejects(archive({ ...scope, eventId: row.id }), /状態が変更されたか/);
   }
 });

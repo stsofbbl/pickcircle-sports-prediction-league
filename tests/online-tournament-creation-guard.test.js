@@ -17,7 +17,8 @@ function extractFunction(name, nextName) {
 }
 
 test("online tournament creation policy blocks local-only creation for signed-in clubs", () => {
-  const context = {};
+  const context = { ONLINE_DRAFT_RELEASED: false };
+  assert.match(app, /const ONLINE_DRAFT_RELEASED = false;/);
   vm.runInNewContext(
     `${extractFunction("tournamentCreationPolicy", "renderTournamentCreateOptions")}this.policy = tournamentCreationPolicy;`,
     context,
@@ -38,7 +39,7 @@ test("online tournament creation policy blocks local-only creation for signed-in
 });
 
 test("the tournament form explains the online safety gate and both create paths enforce it", () => {
-  assert.match(html, /app\.js\?v=20261217-club-decisions/);
+  assert.match(html, /app\.js\?v=20261217-decisions-sync/);
   assert.match(html, /id="onlineTournamentCreateNotice"[^>]*hidden/);
   assert.match(html, /オンライン大会の新規作成は安全な公開準備中です/);
   assert.match(app, /onlineTournamentCreateNotice:\s*document\.querySelector\("#onlineTournamentCreateNotice"\)/);

@@ -109,8 +109,7 @@ function installScenario({ user, owner, approve, loseResponse, width, clubName }
   });
 }
 
-async function browse(chrome, scenario, rpc) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yoso-decision-"));
+function clubAppRoutes(scenario, setup) {
   const routes = new Map();
   const index = read("index.html");
   const { width } = scenario;
@@ -120,10 +119,20 @@ async function browse(chrome, scenario, rpc) {
   routes.set("/club", index);
   for (const [, file] of index.matchAll(/<script src="\.\/((?:js\/)?[\w-]+\.js)(?:\?[^"]*)?"/g)) {
     let script = file.endsWith("config.js") ? "" : read(file);
-    if (file === "js/data-service.js") script += "\n;(" + installScenario.toString() + ")(" + JSON.stringify(scenario) + ");";
+    if (file === "js/data-service.js") script += "\n;" + setup;
     routes.set("/" + file, script);
   }
   routes.set("/styles.css", read("styles.css"));
+  return routes;
+}
+
+async function browse(chrome, scenario, rpc) {
+  const setup = "(" + installScenario.toString() + ")(" + JSON.stringify(scenario) + ");";
+  return browseFixture(chrome, scenario, rpc, clubAppRoutes(scenario, setup));
+}
+
+async function browseFixture(chrome, scenario, rpc, routes) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yoso-decision-"));
   const { promise, resolve, reject } = Promise.withResolvers();
   const server = http.createServer(async (req, res) => {
     try {
@@ -230,4 +239,4 @@ async function verifyClubDecision({ chrome, sql, approve, loseResponse, width })
   assert.ok(reviewed);
 }
 
-module.exports = { verifyClubDecision };
+module.exports = { verifyClubDecision, browseFixture, clubAppRoutes };
