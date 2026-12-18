@@ -28,10 +28,17 @@ function createRankingApi({client,getScope}){
     check(data);
     return data;
   }
+  const validInstant=deadline=>typeof deadline==="string"&&/(?:Z|[+-]\d{2}:\d{2})$/i.test(deadline)&&Number.isFinite(Date.parse(deadline));
+  const validId=id=>typeof id==="string"&&id.length>0&&id.length<=128;
+  function checkPage(data,after){
+    need(Array.isArray(data.events)&&data.events.length<=100&&typeof data.truncated==="boolean"
+      &&(!data.truncated||data.events.length===100)
+      &&(after===null||!data.events.some(e=>e.id===after)),"invalid ranking catalog");
+  }
   function validateDraftDetails({name,sportType,deadline}){
     need(typeof name==="string"&&name.trim()===name&&name.length>=1&&name.length<=240&&[...name].length<=120&&!/[\u0000-\u001f\u007f]/.test(name),"invalid tournament name");
     need(typeof sportType==="string"&&/^[a-z][a-z0-9_-]{0,31}$/.test(sportType),"invalid sport type");
-    need(typeof deadline==="string"&&/(?:Z|[+-]\d{2}:\d{2})$/i.test(deadline)&&Number.isFinite(Date.parse(deadline)),"invalid deadline");
+    need(validInstant(deadline),"invalid deadline");
   }
   function draftArgs(input){
     validateDraftDetails(input);
@@ -71,11 +78,16 @@ function createRankingApi({client,getScope}){
     close:()=>call("ranking_v1_api_close",{},true,data=>managementCheck(data,"resultWait")),
     list:(after=null)=>{
       const first=after===null;
-      need(first||typeof after==="string"&&after.length>0&&after.length<=128,"invalid catalog cursor");
-      return call(first?"ranking_v1_api_list":"ranking_v1_api_more",first?{}:{p_after:after},false,data=>{
-        need(Array.isArray(data.events)&&data.events.length<=100&&typeof data.truncated==="boolean"
-          &&(!data.truncated||data.events.length===100)
-          &&(first||!data.events.some(e=>e.id===after)),"invalid ranking catalog");
+      need(first||validId(after),"invalid catalog cursor");
+      return call(first?"ranking_v1_api_list":"ranking_v1_api_more",first?{}:{p_after:after},false,data=>checkPage(data,after));
+    },
+    accepting:(cursor=null)=>{
+      need(cursor===null||validId(cursor.eventId)&&validInstant(cursor.deadline),"invalid accepting cursor");
+      // Preserve PostgreSQL microseconds. Date.toISOString() would round the boundary.
+      const args={p_after_id:cursor?.eventId??null,p_after_deadline:cursor?.deadline??null};
+      return call("ranking_v1_api_accepting",args,false,data=>{
+        checkPage(data,args.p_after_id);
+        need(data.events.every(e=>e.status==="open"&&validInstant(e.prediction_deadline)),"invalid accepting event");
       });
     },
     snapshot:()=>call("ranking_v1_api_snapshot",{},true,data=>{

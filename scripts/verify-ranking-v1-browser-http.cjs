@@ -109,6 +109,11 @@ window.fixture={
   return JSON.parse(record).id;
  },
  async open(){await action("review-draft",()=>!!button("open"));await action("open",()=>!!button("save"));return true;},
+ async accepting(name){
+  await action("accepting-only",()=>!!button("all-events")&&root.textContent.includes(name));
+  check(root.textContent.includes("締切順"),"missing accepting context");
+  return true;
+ },
  async search(name){
   const starts=fixtureFetchCount;
   const field=root.querySelector('[data-action="search-event"]');
@@ -242,6 +247,7 @@ async function browser(){
   await a.call("create",name,deadline);await a.call("open");
   const ids=await a.call("ids");assert.equal(ids.length,4);
   await m.call("leave");await m.call("enter",name);
+  await m.call("accepting",name);
   await m.call("search",name);
   await m.call("choose",name);
   console.log("PASS: authenticated member found the newly opened event without another HTTP request");

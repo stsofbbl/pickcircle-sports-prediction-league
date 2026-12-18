@@ -81,11 +81,12 @@ async function verifyCatalogPages(outsider,member){
   sql(`BEGIN;
     SET LOCAL request.jwt.claim.sub='${outsider.uid}';
     SET LOCAL ROLE authenticated;
-    DO $seed$ BEGIN
+    DO $seed$ DECLARE draft jsonb; BEGIN
       FOR i IN 1..101 LOOP
-        PERFORM public.ranking_v1_api_create_draft('${otherClub}',
+        draft:=public.ranking_v1_api_create_draft('${otherClub}',
           '10002345-0000-4000-8000-'||lpad(i::text,12,'0'),auth.uid(),
           'Catalog fixture','soccer',now()+interval '1 day','${JSON.stringify(config)}'::jsonb);
+        PERFORM public.ranking_v1_api_open('${otherClub}',draft->>'eventId',auth.uid(),draft->>'revision');
       END LOOP;
     END $seed$;
     COMMIT;`);
@@ -99,6 +100,16 @@ async function verifyCatalogPages(outsider,member){
   assert.equal(tail.truncated,false);
   assert.deepEqual(plain([...page.events,...tail.events].map(e=>e.id)),expected);
   await assert.rejects(foreign.list(after),e=>e?.code==="42501");
+  const active=await catalog.accepting();
+  assert.equal(active.truncated,true);
+  const last=active.events.at(-1);
+  const cursor={eventId:last.id,deadline:last.prediction_deadline};
+  const rest=await catalog.accepting(cursor);
+  assert.equal(rest.truncated,false);
+  const byDeadline=JSON.parse(sql(`SELECT json_agg(id ORDER BY prediction_deadline,id) FROM public.events
+    WHERE league_id='${otherClub}' AND preset_type='ranking_v1' AND status='open' AND prediction_deadline>statement_timestamp()`));
+  assert.deepEqual(plain([...active.events,...rest.events].map(e=>e.id)),byDeadline);
+  await assert.rejects(foreign.accepting(cursor),e=>e?.code==="42501");
   console.log("PASS: authenticated catalog continuation and cross-club denial via SDK/PostgREST");
 }
 async function main(){
@@ -114,6 +125,7 @@ async function main(){
   assert.equal((await a.api.createDraft(input)).recovered,true);
   assert.ok((await m.api.list()).events.some(e=>e.id===event));
   assert.equal((await m.api.snapshot()).canSubmit,false);
+  assert.ok(!(await m.api.accepting()).events.some(e=>e.id===event));
   await assert.rejects(m.api.save(first,config),denied);
   await assert.rejects(x.api.snapshot(),denied);
   const reviewed=await a.api.draftReview();
@@ -135,6 +147,7 @@ async function main(){
   await deniedMetadata({rules_config:{bypass:true}});
   assert.equal((await a.api.open(edited.revision)).recovered,true);
   await assert.rejects(a.api.close(),denied);
+  assert.ok((await m.api.accepting()).events.some(e=>e.id===event));
   await Promise.all([a.api.save(first,config),m.api.save(second,config)]);
   const memberView=createRankingController({client:member.client});
   memberView.select({actorId:member.uid,leagueId:club,eventId:event});
@@ -171,6 +184,8 @@ async function main(){
   assert.ok(wait<=40500);await new Promise(resolve=>setTimeout(resolve,wait));
   assert.equal((await m2.api.snapshot()).predictionsPublic,true);
   await assert.rejects(m2.api.save(first,config),denied);
+  assert.ok(!(await m2.api.accepting()).events.some(e=>e.id===event));
+  console.log("PASS: accepting catalog excludes drafts and expired events before manual close");
   assert.equal((await a.api.close()).status,"resultWait");
   assert.equal((await a.api.close()).recovered,true);
   await deniedMetadata({name:"Closed bypass"});
@@ -202,6 +217,7 @@ async function main(){
   sql("UPDATE public.league_members SET membership_status='removed' WHERE league_id='"+club+"' AND user_id='"+member.uid+"'");
   await assert.rejects(m2.api.snapshot(),denied);
   await assert.rejects(m2.api.list(event),denied);
+  await assert.rejects(m2.api.accepting(),denied);
   assert.equal((await a.api.snapshot()).ranking.length,2);
   await assert.rejects(memberView.refresh(),denied);
   assert.equal(memberView.getState().view,null);
@@ -209,7 +225,7 @@ async function main(){
   ok(await resumed.auth.signOut());
   await assert.rejects(m2.api.snapshot());
   const rpcNames=new Set(wire.filter(w=>w.path.startsWith("/rest/v1/rpc/ranking_v1_api_")).map(w=>w.path.split("/").at(-1)));
-  assert.equal(rpcNames.size,11);
-  console.log("PASS: real GoTrue login + SDK + PostgREST, 11 RPCs including catalog continuation, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
+  assert.equal(rpcNames.size,12);
+  console.log("PASS: real GoTrue login + SDK + PostgREST, 12 RPCs including accepting catalog, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

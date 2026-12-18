@@ -105,3 +105,25 @@ test("catalog continuation binds a cursor to the current member and discards lat
   h.change({generation:2});finish({data:base});
   await assert.rejects(pending,/scope changed/);
 });
+
+test("accepting pages preserve exact server deadlines and reject wrong status or cursor",async()=>{
+  const h=harness(),deadline="2027-01-01T00:00:00.123456+00:00";
+  const row={id:"one",status:"open",prediction_deadline:deadline};
+  const data={actorId,leagueId,events:[row],truncated:false};
+  h.respond(async()=>({data}));
+  await h.api.accepting();
+  await h.api.accepting({eventId:"previous",deadline});
+  assert.deepEqual(h.calls.map(c=>c.args),[null,"previous"].map(id=>({
+    p_actor_id:actorId,p_league_id:leagueId,p_after_id:id,p_after_deadline:id?deadline:null
+  })));
+  assert.ok(h.calls.every(c=>c.name==="ranking_v1_api_accepting"));
+  for(const cursor of [{eventId:"one"},{deadline},{eventId:"one",deadline:"2027-01-01"}]){
+    assert.throws(()=>h.api.accepting(cursor));
+  }
+  assert.equal(h.calls.length,2);
+  await assert.rejects(h.api.accepting({eventId:row.id,deadline}));
+  for(const patch of [{events:[{...row,status:"draft"}]},{actorId:"another"},{truncated:true}]){
+    h.respond(async()=>({data:{...data,...patch}}));
+    await assert.rejects(h.api.accepting());
+  }
+});
