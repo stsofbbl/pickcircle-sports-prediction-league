@@ -71,9 +71,11 @@ function createRankingController({client}){
   return Object.freeze({
     select,
     getState:()=>copy(state),
-    list:(after=null,accepting=false)=>run("list",async s=>{
-      const data=await (accepting?api.accepting(after):api.list(after));current(s);
-      state.catalog=catalogView(data);return state.catalog;
+    list:(after=null,listing="all")=>run("list",async s=>{
+      need(["all","accepting","unsubmitted"].includes(listing),"invalid catalog mode");
+      const accepting=listing!=="all";
+      const data=await (accepting?api.accepting(after,listing==="unsubmitted"):api.list(after));current(s);
+      state.catalog=catalogView(data,accepting);return state.catalog;
     }),
     refresh:()=>run("refresh",read),
     createDraft:async input=>{

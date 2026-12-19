@@ -108,13 +108,13 @@ test("catalog continuation binds a cursor to the current member and discards lat
 
 test("accepting pages preserve exact server deadlines and reject wrong status or cursor",async()=>{
   const h=harness(),deadline="2027-01-01T00:00:00.123456+00:00";
-  const row={id:"one",status:"open",prediction_deadline:deadline};
+  const row={id:"one",status:"open",submitted:false,prediction_deadline:deadline};
   const data={actorId,leagueId,events:[row],truncated:false};
   h.respond(async()=>({data}));
   await h.api.accepting();
   await h.api.accepting({eventId:"previous",deadline});
   assert.deepEqual(h.calls.map(c=>c.args),[null,"previous"].map(id=>({
-    p_actor_id:actorId,p_league_id:leagueId,p_after_id:id,p_after_deadline:id?deadline:null
+    p_actor_id:actorId,p_league_id:leagueId,p_after_id:id,p_after_deadline:id?deadline:null,p_unsubmitted_only:false
   })));
   assert.ok(h.calls.every(c=>c.name==="ranking_v1_api_accepting"));
   for(const cursor of [{eventId:"one"},{deadline},{eventId:"one",deadline:"2027-01-01"}]){
@@ -126,4 +126,20 @@ test("accepting pages preserve exact server deadlines and reject wrong status or
     h.respond(async()=>({data:{...data,...patch}}));
     await assert.rejects(h.api.accepting());
   }
+});
+
+test("accepting requires a real personal submission flag and honors unsubmitted-only requests",async()=>{
+  const h=harness(),row={id:"one",status:"open",prediction_deadline:"2027-01-01T00:00:00Z"};
+  function respond(patch){
+    h.respond(async()=>({data:{actorId,leagueId,events:[{...row,...patch}],truncated:false}}));
+  }
+  for(const patch of [{},{submitted:null},{submitted:"false"},{submitted:0}]){
+    respond(patch);await assert.rejects(h.api.accepting(),/invalid accepting event/);
+  }
+  respond({submitted:true});
+  assert.equal((await h.api.accepting()).events[0].submitted,true);
+  await assert.rejects(h.api.accepting(null,true),/invalid accepting event/);
+  respond({submitted:false});
+  await h.api.accepting(null,true);
+  assert.equal(h.calls.at(-1).args.p_unsubmitted_only,true);
 });

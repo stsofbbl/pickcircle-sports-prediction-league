@@ -161,13 +161,15 @@ function createRankingApi({client,getScope}){
       need(first||validId(after),"invalid catalog cursor");
       return call(first?"ranking_v1_api_list":"ranking_v1_api_more",first?{}:{p_after:after},false,data=>checkPage(data,after));
     },
-    accepting:(cursor=null)=>{
+    accepting:(cursor=null,unsubmittedOnly=false)=>{
+      need(typeof unsubmittedOnly==="boolean","invalid accepting filter");
       need(cursor===null||validId(cursor.eventId)&&validInstant(cursor.deadline),"invalid accepting cursor");
       // Preserve PostgreSQL microseconds. Date.toISOString() would round the boundary.
-      const args={p_after_id:cursor?.eventId??null,p_after_deadline:cursor?.deadline??null};
+      const args={p_after_id:cursor?.eventId??null,p_after_deadline:cursor?.deadline??null,p_unsubmitted_only:unsubmittedOnly};
       return call("ranking_v1_api_accepting",args,false,data=>{
         checkPage(data,args.p_after_id);
-        need(data.events.every(e=>e.status==="open"&&validInstant(e.prediction_deadline)),"invalid accepting event");
+        need(data.events.every(e=>e.status==="open"&&validInstant(e.prediction_deadline)
+          &&typeof e.submitted==="boolean"&&(!unsubmittedOnly||!e.submitted)),"invalid accepting event");
       });
     },
     snapshot:()=>call("ranking_v1_api_snapshot",{},true,data=>{
@@ -218,12 +220,16 @@ function eventFields(id,name,sportType,status,deadline){
     &&typeof deadline==="string"&&Number.isFinite(Date.parse(deadline)),"invalid event display");
   return {eventId:id,name,sportType,status,deadline};
 }
-function catalogView(data){
+function catalogView(data,includeSubmission=false){
   need(Array.isArray(data.events)&&data.events.length<=100&&typeof data.truncated==="boolean","invalid catalog");
   const seen=new Set();
   const items=data.events.map(e=>{
     const item=eventFields(e.id,e.name,e.sport_type,e.status,e.prediction_deadline);
     need(!seen.has(item.eventId),"duplicate event");seen.add(item.eventId);
+    if(includeSubmission){
+      need(typeof e.submitted==="boolean","invalid submission status");
+      item.submissionLabel=e.submitted?"提出済み":"未予想";
+    }
     return {...item,statusLabel:names[item.status]};
   });
   return {items,truncated:data.truncated};
@@ -359,9 +365,11 @@ function createRankingController({client}){
   return Object.freeze({
     select,
     getState:()=>copy(state),
-    list:(after=null,accepting=false)=>run("list",async s=>{
-      const data=await (accepting?api.accepting(after):api.list(after));current(s);
-      state.catalog=catalogView(data);return state.catalog;
+    list:(after=null,listing="all")=>run("list",async s=>{
+      need(["all","accepting","unsubmitted"].includes(listing),"invalid catalog mode");
+      const accepting=listing!=="all";
+      const data=await (accepting?api.accepting(after,listing==="unsubmitted"):api.list(after));current(s);
+      state.catalog=catalogView(data,accepting);return state.catalog;
     }),
     refresh:()=>run("refresh",read),
     createDraft:async input=>{
@@ -746,7 +754,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
   const journal=createCreationJournal(storage);
   const controller=createRankingController({client}),doc=root.ownerDocument;
   // Only keep boundaries and filters in memory. Going back always rechecks membership.
-  let pageTrail=[],accepting=false;
+  let pageTrail=[],listing="all";
   let filters=emptyFilters(),showEventId=false;
   let context=null,epoch=0,busy=false,mode="catalog",pending=null,message="",panel=null,creationBlocked=false;
   function add(parent,tag,value){const e=doc.createElement(tag);if(value!==undefined)e.textContent=value;parent.append(e);return e;}
@@ -770,11 +778,11 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     }
     finally{if(current(version)){busy=false;render();}}
   }
-  async function catalog(next=pageTrail,nextFilters=filters,onlyOpen=accepting){
+  async function catalog(next=pageTrail,nextFilters=filters,nextListing=listing){
     mode="catalog";controller.select(scope());
     await perform(async version=>{
-      await controller.list(next.at(-1)?.after,onlyOpen);
-      if(current(version)){pageTrail=next;filters=nextFilters;accepting=onlyOpen;}
+      await controller.list(next.at(-1)?.after,nextListing);
+      if(current(version)){pageTrail=next;filters=nextFilters;listing=nextListing;}
     });
   }
   function selectEvent(id,ambiguous){
@@ -840,7 +848,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(list.truncated){
       // Use the unfiltered server boundary even if this sport has fewer matches.
       const {eventId,deadline}=list.items.at(-1);
-      const after=accepting?{eventId,deadline}:eventId;
+      const after=listing!=="all"?{eventId,deadline}:eventId;
       button(root,"次の100件","next-page",()=>{void catalog([...pageTrail,{after,filters}],emptyFilters());});
     }
   }
@@ -850,9 +858,11 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(!codes.has(filters.sport))filters.sport="";
     const counts=new Map();
     const rows=items.map(event=>{
-      const label=event.name+" / "+event.statusLabel+" / "+sportLabel(event.sportType)+" / 締切："+deadlineLabel(event.deadline);
-      const key=normalize(label);
+      const details=" / "+event.statusLabel+" / "+sportLabel(event.sportType)+" / 締切："+deadlineLabel(event.deadline);
+      const key=normalize(event.name+details);
       counts.set(key,(counts.get(key)||0)+1);
+      // Submission state can change and must not disambiguate identical events.
+      const label=event.name+(event.submissionLabel?" / "+event.submissionLabel:"")+details;
       return {event,label,key,name:normalize(event.name).toLowerCase(),id:normalize(event.eventId).toLowerCase()};
     });
     const count=doc.createElement("p"),results=doc.createElement("div");
@@ -926,13 +936,14 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       add(root,"p","未確認の大会作成があります。新規作成は停止しています。");
       button(root,"未確認の大会作成に戻る","resume-creation",showPending);
     }
+    const accepting=listing!=="all",unsubmitted=listing==="unsubmitted";
     if(accepting){
-      add(root,"p","予想受付中（締切順・取得時点）").setAttribute("role","status");
-      button(root,"すべての大会を見る","all-events",()=>{void catalog([],emptyFilters(),false);});
-    }else{
-      button(root,"受付中だけを見る（締切順）","accepting-only",()=>{void catalog([],emptyFilters(),true);});
+      add(root,"p",(unsubmitted?"あなたが未予想の大会":"予想受付中")+"（締切順・取得時点）").setAttribute("role","status");
     }
-    button(root,accepting?"受付中を先頭から再取得":"条件を解除して先頭から再取得","reload-catalog",()=>{void catalog([],emptyFilters());});
+    if(!unsubmitted)button(root,"未予想だけを見る","unsubmitted-only",()=>{void catalog([],emptyFilters(),"unsubmitted");});
+    if(listing!=="accepting")button(root,"受付中だけを見る（締切順）","accepting-only",()=>{void catalog([],emptyFilters(),"accepting");});
+    if(accepting)button(root,"すべての大会を見る","all-events",()=>{void catalog([],emptyFilters(),"all");});
+    button(root,unsubmitted?"未予想を先頭から再取得":accepting?"受付中を先頭から再取得":"条件を解除して先頭から再取得","reload-catalog",()=>{void catalog([],emptyFilters());});
     const list=controller.getState().catalog;
     if(!list)return;
     const paged=pageTrail.length>0||list.truncated;
@@ -941,7 +952,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       pageControls(list);
     }
     if(!list.items.length&&paged)add(root,"p","このページに大会はありません。");
-    if(!list.items.length&&!paged&&accepting)add(root,"p","現在、予想受付中の大会はありません。");
+    if(!list.items.length&&!paged&&accepting)add(root,"p",unsubmitted?"受付中で未予想の大会はありません。":"現在、予想受付中の大会はありません。");
     if(!list.items.length&&!paged&&!accepting)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
     if(context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
     if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
@@ -951,7 +962,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
   }
   return Object.freeze({
     setContext(next){
-      pageTrail=[];accepting=false;filters=emptyFilters();showEventId=false;
+      pageTrail=[];listing="all";filters=emptyFilters();showEventId=false;
       epoch++;busy=false;pending=null;message="";mode="catalog";creationBlocked=false;
       controller.select(null);context=next?{actorId:next.actorId,leagueId:next.leagueId,canManage:next.canManage===true}:null;
       if(context?.canManage){
@@ -961,7 +972,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       render();if(context&&!pending)return catalog();
     },
     getState:()=>controller.getState(),
-    dispose(){pageTrail=[];accepting=false;filters=emptyFilters();epoch++;context=null;pending=null;busy=false;controller.select(null);clear();}
+    dispose(){pageTrail=[];listing="all";filters=emptyFilters();epoch++;context=null;pending=null;busy=false;controller.select(null);clear();}
   });
 }
 module.exports={mountRankingWorkspace};

@@ -148,7 +148,16 @@ async function main(){
   assert.equal((await a.api.open(edited.revision)).recovered,true);
   await assert.rejects(a.api.close(),denied);
   assert.ok((await m.api.accepting()).events.some(e=>e.id===event));
+  await a.api.save(first,config);
+  const mine=async api=>(await api.accepting()).events.find(e=>e.id===event);
+  assert.equal((await mine(a.api)).submitted,true);
+  assert.equal((await mine(m.api)).submitted,false);
+  assert.ok(!(await a.api.accepting(null,true)).events.some(e=>e.id===event));
+  assert.ok((await m.api.accepting(null,true)).events.some(e=>e.id===event));
   await Promise.all([a.api.save(first,config),m.api.save(second,config)]);
+  assert.equal((await mine(m.api)).submitted,true);
+  await assert.rejects(x.api.accepting(null,true),denied);
+  console.log("PASS: own submission flag and unsubmitted results isolated between two accounts");
   const memberView=createRankingController({client:member.client});
   memberView.select({actorId:member.uid,leagueId:club,eventId:event});
   assert.ok((await memberView.list()).items.some(e=>e.eventId===event));
@@ -218,6 +227,7 @@ async function main(){
   await assert.rejects(m2.api.snapshot(),denied);
   await assert.rejects(m2.api.list(event),denied);
   await assert.rejects(m2.api.accepting(),denied);
+  await assert.rejects(m2.api.accepting(null,true),denied);
   assert.equal((await a.api.snapshot()).ranking.length,2);
   await assert.rejects(memberView.refresh(),denied);
   assert.equal(memberView.getState().view,null);

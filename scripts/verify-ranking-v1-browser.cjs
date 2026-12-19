@@ -279,18 +279,21 @@ function fill(kind){
  let delayPage=false,finishPage,denyPage=false;
  const otherClub="00000000-0000-0000-0000-000000000020";
  let acceptingCalls=0,expired=false;
+ const submitted=new Set([rows[100].id]);
  const eligible=rows.slice(100).map(e=>({...e,prediction_deadline:"2027-01-01T00:00:00.123456+00:00"}));
  const pages=RankingFixture.mountRankingWorkspace(root,{client:{rpc:async(name,args)=>{
-   const base={actorId,leagueId:args.p_league_id};
+   const base={actorId:args.p_actor_id,leagueId:args.p_league_id};
    if(name.endsWith("_snapshot"))return {data:{...existing,eventId:args.p_event_id,name:"Selected cup"}};
    if(base.leagueId===otherClub)return {data:{...base,events:[],truncated:false}};
    if(name.endsWith("_accepting")){
      acceptingCalls++;
      const first=args.p_after_id===null;
+     const mine=eligible.map(e=>({...e,submitted:base.actorId===actorId&&submitted.has(e.id)}));
+     const visible=expired?[]:mine.filter(e=>!args.p_unsubmitted_only||!e.submitted);
      check(first?args.p_after_deadline===null:
-       args.p_after_id===eligible[99].id&&args.p_after_deadline===eligible[99].prediction_deadline,"wrong accepting boundary");
+       args.p_after_id===visible[99].id&&args.p_after_deadline===visible[99].prediction_deadline,"wrong accepting boundary");
      if(delayPage)await new Promise(resolve=>finishPage=resolve);
-     return {data:{...base,events:expired?[]:first?eligible.slice(0,100):eligible.slice(100),truncated:!expired&&first}};
+     return {data:{...base,events:first?visible.slice(0,100):visible.slice(100),truncated:first&&visible.length>100}};
    }
    const more=name.endsWith("_more");
    check(more||name.endsWith("_list"),"unexpected catalog call");
@@ -311,6 +314,15 @@ function fill(kind){
  change(search(),"Cup 0");
  await turn("accepting-only","Cup 100");
  check(acceptingCalls===1&&events().length===100&&!search().value&&root.textContent.includes("締切順"),"accepting scope");
+ check(events()[0].textContent.includes("提出済み")&&events()[1].textContent.includes("未予想"),"personal status missing");
+ await turn("unsubmitted-only","Cup 101");
+ check(!action("next-page")&&events().length===100&&events().every(e=>e.textContent.includes("未予想")),"unsubmitted page boundary");
+ action("select-event").click();await until(()=>!!action("save"));
+ submitted.add(eligible[1].id);
+ await turn("back-catalog","Cup 102");
+ check(events().length===99&&!!action("accepting-only"),"saved event remained in unsubmitted");
+ await turn("accepting-only","Cup 100");
+ check(events()[1].textContent.includes("提出済み"),"submission not refreshed");
  chooseSport("soccer");
  await turn("next-page","Cup 200");
  check(!action("next-page")&&events().length===1,"accepting tail");
@@ -318,11 +330,31 @@ function fill(kind){
  await turn("back-catalog","Cup 200");
  await turn("prev-page","Cup 102");
  check(filter().value==="soccer"&&!!action("all-events"),"accepting filter lost");
+ // Exclusions on both sides of the cursor must not shift the next page.
+ for(let i=201;i<=203;i++)eligible.push({...eligible[0],id:"p"+(100+i),name:"Cup "+i});
+ submitted.add(eligible[102].id);
+ await turn("unsubmitted-only","Cup 102");
+ await turn("next-page","Cup 203");
+ check(events().length===1&&events()[0].textContent.includes("未予想"),"filtered continuation leaked submitted event");
+ eligible.splice(101);
+ await turn("accepting-only","Cup 100");
  expired=true;action("reload-catalog").click();await until(()=>!!action("all-events"));
  check(!events().length&&root.textContent.includes("受付中の大会はありません"),"expired events visible");
  await turn("all-events","Cup 0");
  check(!filter().value&&!action("prev-page"),"all events retained accepting state");
- expired=false;delayPage=true;action("accepting-only").click();await until(()=>!!finishPage);
+ expired=false;
+ await turn("accepting-only","Cup 100");
+ delayPage=true;action("reload-catalog").click();await until(()=>!!finishPage);
+ const switched=pages.setContext({...member,actorId:"00000000-0000-0000-0000-000000000002"});
+ check(!root.textContent.includes("提出済み"),"status remained on account switch");
+ delayPage=false;await switched;await turn("accepting-only","Cup 100");
+ finishPage();await new Promise(resolve=>setTimeout(resolve,0));
+ check(events().every(e=>e.textContent.includes("未予想")),"previous account status leaked");
+ await turn("unsubmitted-only","Cup 100");
+ await turn("next-page","Cup 200");
+ check(!!action("accepting-only")&&!action("unsubmitted-only")&&!action("next-page"),"unsubmitted scope lost");
+ finishPage=null;await pages.setContext(member);
+ delayPage=true;action("accepting-only").click();await until(()=>!!finishPage);
  await pages.setContext({...member,leagueId:otherClub});
  finishPage();await new Promise(resolve=>setTimeout(resolve,0));
  check(!events().length&&!!action("accepting-only"),"late accepting response leaked");

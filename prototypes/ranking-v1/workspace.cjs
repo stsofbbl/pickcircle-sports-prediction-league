@@ -12,7 +12,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
   const journal=createCreationJournal(storage);
   const controller=createRankingController({client}),doc=root.ownerDocument;
   // Only keep boundaries and filters in memory. Going back always rechecks membership.
-  let pageTrail=[],accepting=false;
+  let pageTrail=[],listing="all";
   let filters=emptyFilters(),showEventId=false;
   let context=null,epoch=0,busy=false,mode="catalog",pending=null,message="",panel=null,creationBlocked=false;
   function add(parent,tag,value){const e=doc.createElement(tag);if(value!==undefined)e.textContent=value;parent.append(e);return e;}
@@ -36,11 +36,11 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     }
     finally{if(current(version)){busy=false;render();}}
   }
-  async function catalog(next=pageTrail,nextFilters=filters,onlyOpen=accepting){
+  async function catalog(next=pageTrail,nextFilters=filters,nextListing=listing){
     mode="catalog";controller.select(scope());
     await perform(async version=>{
-      await controller.list(next.at(-1)?.after,onlyOpen);
-      if(current(version)){pageTrail=next;filters=nextFilters;accepting=onlyOpen;}
+      await controller.list(next.at(-1)?.after,nextListing);
+      if(current(version)){pageTrail=next;filters=nextFilters;listing=nextListing;}
     });
   }
   function selectEvent(id,ambiguous){
@@ -106,7 +106,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(list.truncated){
       // Use the unfiltered server boundary even if this sport has fewer matches.
       const {eventId,deadline}=list.items.at(-1);
-      const after=accepting?{eventId,deadline}:eventId;
+      const after=listing!=="all"?{eventId,deadline}:eventId;
       button(root,"次の100件","next-page",()=>{void catalog([...pageTrail,{after,filters}],emptyFilters());});
     }
   }
@@ -116,9 +116,11 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     if(!codes.has(filters.sport))filters.sport="";
     const counts=new Map();
     const rows=items.map(event=>{
-      const label=event.name+" / "+event.statusLabel+" / "+sportLabel(event.sportType)+" / 締切："+deadlineLabel(event.deadline);
-      const key=normalize(label);
+      const details=" / "+event.statusLabel+" / "+sportLabel(event.sportType)+" / 締切："+deadlineLabel(event.deadline);
+      const key=normalize(event.name+details);
       counts.set(key,(counts.get(key)||0)+1);
+      // Submission state can change and must not disambiguate identical events.
+      const label=event.name+(event.submissionLabel?" / "+event.submissionLabel:"")+details;
       return {event,label,key,name:normalize(event.name).toLowerCase(),id:normalize(event.eventId).toLowerCase()};
     });
     const count=doc.createElement("p"),results=doc.createElement("div");
@@ -192,13 +194,14 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       add(root,"p","未確認の大会作成があります。新規作成は停止しています。");
       button(root,"未確認の大会作成に戻る","resume-creation",showPending);
     }
+    const accepting=listing!=="all",unsubmitted=listing==="unsubmitted";
     if(accepting){
-      add(root,"p","予想受付中（締切順・取得時点）").setAttribute("role","status");
-      button(root,"すべての大会を見る","all-events",()=>{void catalog([],emptyFilters(),false);});
-    }else{
-      button(root,"受付中だけを見る（締切順）","accepting-only",()=>{void catalog([],emptyFilters(),true);});
+      add(root,"p",(unsubmitted?"あなたが未予想の大会":"予想受付中")+"（締切順・取得時点）").setAttribute("role","status");
     }
-    button(root,accepting?"受付中を先頭から再取得":"条件を解除して先頭から再取得","reload-catalog",()=>{void catalog([],emptyFilters());});
+    if(!unsubmitted)button(root,"未予想だけを見る","unsubmitted-only",()=>{void catalog([],emptyFilters(),"unsubmitted");});
+    if(listing!=="accepting")button(root,"受付中だけを見る（締切順）","accepting-only",()=>{void catalog([],emptyFilters(),"accepting");});
+    if(accepting)button(root,"すべての大会を見る","all-events",()=>{void catalog([],emptyFilters(),"all");});
+    button(root,unsubmitted?"未予想を先頭から再取得":accepting?"受付中を先頭から再取得":"条件を解除して先頭から再取得","reload-catalog",()=>{void catalog([],emptyFilters());});
     const list=controller.getState().catalog;
     if(!list)return;
     const paged=pageTrail.length>0||list.truncated;
@@ -207,7 +210,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       pageControls(list);
     }
     if(!list.items.length&&paged)add(root,"p","このページに大会はありません。");
-    if(!list.items.length&&!paged&&accepting)add(root,"p","現在、予想受付中の大会はありません。");
+    if(!list.items.length&&!paged&&accepting)add(root,"p",unsubmitted?"受付中で未予想の大会はありません。":"現在、予想受付中の大会はありません。");
     if(!list.items.length&&!paged&&!accepting)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
     if(context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
     if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
@@ -217,7 +220,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
   }
   return Object.freeze({
     setContext(next){
-      pageTrail=[];accepting=false;filters=emptyFilters();showEventId=false;
+      pageTrail=[];listing="all";filters=emptyFilters();showEventId=false;
       epoch++;busy=false;pending=null;message="";mode="catalog";creationBlocked=false;
       controller.select(null);context=next?{actorId:next.actorId,leagueId:next.leagueId,canManage:next.canManage===true}:null;
       if(context?.canManage){
@@ -227,7 +230,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       render();if(context&&!pending)return catalog();
     },
     getState:()=>controller.getState(),
-    dispose(){pageTrail=[];accepting=false;filters=emptyFilters();epoch++;context=null;pending=null;busy=false;controller.select(null);clear();}
+    dispose(){pageTrail=[];listing="all";filters=emptyFilters();epoch++;context=null;pending=null;busy=false;controller.select(null);clear();}
   });
 }
 module.exports={mountRankingWorkspace};

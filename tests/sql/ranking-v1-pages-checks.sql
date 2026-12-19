@@ -72,6 +72,31 @@ BEGIN
  page:=public.ranking_v1_api_accepting(club,member_id,boundary->>'id',(boundary->>'prediction_deadline')::timestamptz);
  seen:=seen||ARRAY(SELECT e->>'id' FROM jsonb_array_elements(page->'events') e);
  IF seen IS DISTINCT FROM expected OR page->'truncated' IS DISTINCT FROM 'false'::jsonb THEN RAISE EXCEPTION 'accepting gap or duplicate'; END IF;
+ -- The first member submits to the earliest event. The 101st item must
+ -- move onto page one when filtering, without revealing another user's pick.
+ PERFORM public.ranking_v1_api_save(club,expected[1],member_id,(SELECT pick FROM inputs));
+ page:=public.ranking_v1_api_accepting(club,member_id,NULL,NULL);
+ IF page#>'{events,0,submitted}' IS DISTINCT FROM 'true'::jsonb
+    OR page#>'{events,1,submitted}' IS DISTINCT FROM 'false'::jsonb
+    OR EXISTS(SELECT 1 FROM jsonb_array_elements(page->'events') e
+      WHERE (e - ARRAY['id','name','sport_type','status','prediction_deadline','submitted']) <> '{}'::jsonb)
+   THEN RAISE EXCEPTION 'unexpected submission projection'; END IF;
+ page:=public.ranking_v1_api_accepting(club,member_id,NULL,NULL,true);
+ seen:=ARRAY(SELECT e->>'id' FROM jsonb_array_elements(page->'events') e);
+ IF seen IS DISTINCT FROM expected[2:101] OR page->'truncated' IS DISTINCT FROM 'false'::jsonb
+   THEN RAISE EXCEPTION 'unsubmitted filter applied after pagination'; END IF;
+ PERFORM set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000001',true);
+ page:=public.ranking_v1_api_accepting(club,auth.uid(),NULL,NULL,true);
+ IF page#>>'{events,0,id}' IS DISTINCT FROM expected[1] OR page->'truncated' IS DISTINCT FROM 'true'::jsonb
+    OR EXISTS(SELECT 1 FROM jsonb_array_elements(page->'events') e WHERE e->'submitted' IS DISTINCT FROM 'false'::jsonb)
+   THEN RAISE EXCEPTION 'member submission leaked across actors'; END IF;
+ boundary:=page->'events'->99;
+ page:=public.ranking_v1_api_accepting(club,auth.uid(),boundary->>'id',(boundary->>'prediction_deadline')::timestamptz,true);
+ IF jsonb_array_length(page->'events') IS DISTINCT FROM 1 OR page->'truncated' IS DISTINCT FROM 'false'::jsonb
+    OR page#>>'{events,0,id}' IS DISTINCT FROM expected[101]
+    OR page#>'{events,0,submitted}' IS DISTINCT FROM 'false'::jsonb
+   THEN RAISE EXCEPTION 'wrong unsubmitted continuation'; END IF;
+ PERFORM set_config('request.jwt.claim.sub',member_id::text,true);
  BEGIN PERFORM public.ranking_v1_api_accepting(club,member_id,'partial',NULL);
    RAISE EXCEPTION 'partial cursor accepted'; EXCEPTION WHEN invalid_parameter_value THEN NULL; END;
  BEGIN PERFORM public.ranking_v1_api_accepting(club,'00000000-0000-0000-0000-000000000001',NULL,NULL);
@@ -79,6 +104,6 @@ BEGIN
  PERFORM set_config('request.jwt.claim.sub','00000000-0000-0000-0000-000000000003',true);
  BEGIN PERFORM public.ranking_v1_api_accepting(club,auth.uid(),NULL,NULL);
    RAISE EXCEPTION 'nonmember accepted'; EXCEPTION WHEN insufficient_privilege THEN NULL; END;
- IF has_function_privilege('anon','public.ranking_v1_api_accepting(uuid,uuid,text,timestamptz)','EXECUTE')
+ IF has_function_privilege('anon','public.ranking_v1_api_accepting(uuid,uuid,text,timestamptz,boolean)','EXECUTE')
    THEN RAISE EXCEPTION 'anonymous accepting access'; END IF;
 END $test$;

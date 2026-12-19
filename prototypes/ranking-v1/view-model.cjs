@@ -15,12 +15,16 @@ function eventFields(id,name,sportType,status,deadline){
     &&typeof deadline==="string"&&Number.isFinite(Date.parse(deadline)),"invalid event display");
   return {eventId:id,name,sportType,status,deadline};
 }
-function catalogView(data){
+function catalogView(data,includeSubmission=false){
   need(Array.isArray(data.events)&&data.events.length<=100&&typeof data.truncated==="boolean","invalid catalog");
   const seen=new Set();
   const items=data.events.map(e=>{
     const item=eventFields(e.id,e.name,e.sport_type,e.status,e.prediction_deadline);
     need(!seen.has(item.eventId),"duplicate event");seen.add(item.eventId);
+    if(includeSubmission){
+      need(typeof e.submitted==="boolean","invalid submission status");
+      item.submissionLabel=e.submitted?"提出済み":"未予想";
+    }
     return {...item,statusLabel:names[item.status]};
   });
   return {items,truncated:data.truncated};

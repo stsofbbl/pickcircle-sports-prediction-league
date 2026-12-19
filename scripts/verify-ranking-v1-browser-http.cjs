@@ -126,6 +126,13 @@ window.fixture={
   check(fixtureFetchCount===starts,"search started a fetch");
   return true;
  },
+ async verifyStatus(name,label){
+  await action("back-catalog",()=>!!button("select-event"));
+  const row=button("select-event");
+  check(row.textContent.includes(name)&&row.textContent.includes(label),"wrong personal submission label");
+  await window.fixture.choose(name);
+  return true;
+ },
  async choose(name){const b=[...root.querySelectorAll('[data-action="select-event"]')].find(e=>e.textContent.includes(name));check(b,"event absent");b.click();await until(()=>!!button("save")||!!button("refresh"),"select event");return true;},
  ids(){return [...root.querySelector('[data-pick="own-0"]').options].map(o=>o.value).filter(Boolean);},
  async save(ids){fill("own",ids);await action("save",()=>root.textContent.includes("保存応答・再取得"));return true;},
@@ -252,7 +259,11 @@ async function browser(){
   await m.call("choose",name);
   console.log("PASS: authenticated member found the newly opened event without another HTTP request");
   const other=[ids[1],ids[0],ids[3],ids[2]];
-  await a.call("save",ids);await m.call("save",other);
+  await a.call("save",ids);
+  await m.call("verifyStatus",name,"未予想");
+  await m.call("save",other);
+  await m.call("verifyStatus",name,"提出済み");
+  console.log("PASS: member catalog refreshed after own save, independent of owner submission");
   const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner"));
   await delay(Math.max(0,Date.parse(deadline)-Date.now()+400));
   await a.call("refresh","公開予想");

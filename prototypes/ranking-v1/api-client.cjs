@@ -81,13 +81,15 @@ function createRankingApi({client,getScope}){
       need(first||validId(after),"invalid catalog cursor");
       return call(first?"ranking_v1_api_list":"ranking_v1_api_more",first?{}:{p_after:after},false,data=>checkPage(data,after));
     },
-    accepting:(cursor=null)=>{
+    accepting:(cursor=null,unsubmittedOnly=false)=>{
+      need(typeof unsubmittedOnly==="boolean","invalid accepting filter");
       need(cursor===null||validId(cursor.eventId)&&validInstant(cursor.deadline),"invalid accepting cursor");
       // Preserve PostgreSQL microseconds. Date.toISOString() would round the boundary.
-      const args={p_after_id:cursor?.eventId??null,p_after_deadline:cursor?.deadline??null};
+      const args={p_after_id:cursor?.eventId??null,p_after_deadline:cursor?.deadline??null,p_unsubmitted_only:unsubmittedOnly};
       return call("ranking_v1_api_accepting",args,false,data=>{
         checkPage(data,args.p_after_id);
-        need(data.events.every(e=>e.status==="open"&&validInstant(e.prediction_deadline)),"invalid accepting event");
+        need(data.events.every(e=>e.status==="open"&&validInstant(e.prediction_deadline)
+          &&typeof e.submitted==="boolean"&&(!unsubmittedOnly||!e.submitted)),"invalid accepting event");
       });
     },
     snapshot:()=>call("ranking_v1_api_snapshot",{},true,data=>{
