@@ -70,11 +70,10 @@ function verifyVisibility(sql) {
     AND NOT EXISTS (SELECT FROM public.results WHERE event_id='finalize-case');`), "t");
 }
 
-function restoreWithRoles(t, source) {
+function restoreWithRoles(t, source, archive = source.backup()) {
   const cluster = disposableDatabase(t);
   const target = source.name ? cluster.createDatabase(source.name) : cluster;
   assert.notEqual(target.sql("SHOW data_directory;"), source.sql("SHOW data_directory;"));
-  const archive = source.backup();
   // pg_dump does not include cluster roles. A failed restore must leave no partial schema.
   assert.throws(() => target.restore(archive), /role .* does not exist/);
   assert.equal(target.sql("SELECT to_regclass('public.events') IS NULL AND to_regnamespace('ranking_v1_private') IS NULL;"), "t");

@@ -16,7 +16,7 @@ async function holding({ sql, open }, statement, probe) {
       await Promise.race([client.done, new Promise(resolve => setTimeout(resolve, 20))]);
     }
     assert.match(pid, /^\d+$/);
-    probe(pid);
+    await probe(pid);
     client.input.end("COMMIT;\n");
     assert.equal(await client.done, "t");
   } finally {

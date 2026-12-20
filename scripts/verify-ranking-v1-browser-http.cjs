@@ -149,6 +149,12 @@ window.fixture={
   await action("save",()=>root.textContent.includes("保存を一時停止")&&!button("save"));
   return true;
  },
+ async lateSave(ids){
+  fill("own",ids);
+  await action("save",()=>root.textContent.includes("締切を過ぎたか")&&!button("save"));
+  check(!root.textContent.includes("Browser team")&&!root.textContent.includes("保存応答・再取得"),"rejected edit remained visible");
+  return true;
+ },
  async save(ids){fill("own",ids);await action("save",()=>root.textContent.includes("保存応答・再取得"));return true;},
  async refresh(text){await action("refresh",()=>root.textContent.includes(text)&&!!button("refresh")&&!button("refresh").disabled);return root.textContent;},
  async finalize(ids){await action("close",()=>!!button("review-result"));fill("result",ids);await action("review-result",()=>!!button("finalize"));await action("finalize",()=>root.textContent.includes("ランキング"));return root.textContent;},
@@ -305,16 +311,20 @@ async function browser(){
   console.log("PASS: member catalog refreshed after own save, independent of owner submission");
   const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner")&&!privateText.includes("暫定"));
   await delay(Math.max(0,Date.parse(deadline)-Date.now()+400));
+  const beforeLate=saveCalls;
+  await m.call("lateSave",ids);
   for(const client of [a,m]){
     const snapshot=await client.call("refresh","公開予想");
     assert.ok(/公開予想は暫定[^「]*「再取得」を押してください/.test(snapshot));
   }
+  assert.equal(saveCalls,beforeLate+1,"late edit missing or retried on refresh");
   const result=await a.call("finalize",ids);
   const memberResult=await m.call("refresh","ランキング");
   assert.ok(!result.includes("暫定")&&!memberResult.includes("暫定"));
   const config={version:1,candidates:ids.map((id,i)=>({id,label:"Browser team "+(i+1),multiplierTenths:10}))};
   const score=p=>scoreRanking({config,prediction:{version:1,candidateIds:p},result:{version:1,candidateIds:ids}}).scoreTenths/10;
   for(const t of [result,memberResult]){assert.ok(t.includes("1位 Browser owner "+score(ids)+"pt"));assert.ok(t.includes("2位 Browser member "+score(other)+"pt"));}
+  console.log("PASS: rejected late edit explained, no replay, earlier pick scored");
   // Exercise the actual SDK/HTTP recovery path after a committed create.
   const beforeCreate=createCalls;
   hideCreateResponse=true;

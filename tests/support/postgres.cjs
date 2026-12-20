@@ -1,6 +1,6 @@
 const assert = require("node:assert/strict");
 const { execFile, spawnSync } = require("node:child_process");
-const { randomBytes, randomInt } = require("node:crypto");
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -8,15 +8,36 @@ const path = require("node:path");
 const bin = spawnSync("pg_config", ["--bindir"], { encoding: "utf8" }).stdout?.trim();
 const available = bin && ["initdb", "pg_ctl", "psql"].every((name) => fs.existsSync(path.join(bin, name)));
 
+// Classify startup failures without exposing log contents, paths or connection details.
+function startupFailure(log) {
+  if (/could not bind .*address.*address already in use/i.test(log)) return "address in use";
+  if (/no space left on device|disk quota exceeded/i.test(log)) return "storage or IPC limit";
+  if (/cannot allocate memory|shared memory/i.test(log)) return "memory allocation";
+  if (/permission denied|operation not permitted/i.test(log)) return "permission denied";
+  return "unclassified";
+}
+
+// A random port can already be occupied by another test or client.
+function startWithPortRetry(launch) {
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    const port = String(crypto.randomInt(49152, 65536));
+    const { status, log, error } = launch(port, attempt);
+    if (status === 0) return port;
+    const reason = error ? "launch error" : log ? startupFailure(log) : "no log";
+    if (status !== 1 || reason !== "address in use" || attempt === 3) {
+      assert.fail(`PostgreSQL startup failed (${reason}, attempt ${attempt})`);
+    }
+  }
+}
+
 function disposableDatabase(t) {
   assert.ok(available, "Install PostgreSQL server binaries for the integration test");
   // A normal server is necessary: postgres --single bypasses row security after SET ROLE.
   // Never inherit connection settings, service files or a password from the caller.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "yoso-test-"));
   const data = path.join(dir, "data");
-  const password = randomBytes(32).toString("hex");
+  const password = crypto.randomBytes(32).toString("hex");
   const passwordFile = path.join(dir, "password");
-  const port = String(randomInt(49152, 65536));
   let started = false;
   t.after(() => {
     if (started) run("pg_ctl", ["-D", data, "-m", "fast", "-w", "stop"]);
@@ -40,13 +61,22 @@ function disposableDatabase(t) {
   run("initdb", ["-D", data, "--no-locale", "-E", "UTF8", "-U", "postgres",
     "-A", "scram-sha-256", "--pwfile", passwordFile]);
   fs.unlinkSync(passwordFile);
-  run("pg_ctl", ["-D", data, "-l", path.join(dir, "db.log"), "-o", `-h 127.0.0.1 -k '' -p ${port}`, "-w", "start"]);
+  const port = startWithPortRetry((candidate, attempt) => {
+    const file = path.join(dir, `start-${attempt}.log`);
+    const { status, error } = spawnSync(path.join(bin, "pg_ctl"), ["-D", data, "-l", file, "-o",
+      `-h 127.0.0.1 -k '' -p ${candidate}`, "-w", "start"], { timeout: 30000, env: environment("pg_ctl") });
+    let log;
+    if (status !== 0) {
+      try { log = fs.readFileSync(file, "utf8"); } catch { /* No readable log. */ }
+    }
+    return { status, error, log };
+  });
   started = true;
   const connection = ["-w", "-h", "127.0.0.1", "-p", port, "-U", "postgres"];
   const sql = (input, database = "postgres") =>
     run("psql", ["-XqAt", "-v", "ON_ERROR_STOP=1", ...connection, "-d", database], input);
   function backup(database = "postgres") {
-    const dump = path.join(dir, randomBytes(12).toString("hex") + ".dump");
+    const dump = path.join(dir, crypto.randomBytes(12).toString("hex") + ".dump");
     run("pg_dump", [...connection, "-Fc", "-f", dump, database]);
     return dump;
   }
@@ -86,4 +116,4 @@ function disposableDatabase(t) {
   return { sql: (input) => sql(input), backup: () => backup(), createDatabase, restore: (dump) => restore(dump), restoreCopy, openSession };
 }
 
-module.exports = { available, disposableDatabase };
+module.exports = { available, disposableDatabase, startWithPortRetry };

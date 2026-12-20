@@ -23,7 +23,7 @@ const config={version:1,candidates:["a","b","c","d"].map(id=>({id,label:id==="a"
 const pick={version:1,candidateIds:["a","b","c","d"]};
 const scope={actorId,leagueId,eventId};
 let snapshot={...scope,name:"<script>bad</script>",sportType:"baseball",deadline:"2027-01-01T00:00:00Z",config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
-let paused=false,readOnly=false;
+let paused=false,readOnly=false,late=false;
 const writeStatus=args=>({data:{actorId:args.p_actor_id,leagueId:args.p_league_id,paused:readOnly}});
 const pauseError={code:"55000",message:"ranking writes paused",details:"internal-detail"};
 const calls=[];
@@ -32,6 +32,7 @@ const controller=RankingFixture.createRankingController({client:{rpc:async(name,
  calls.push({name,args});
  if(args.p_view==="snapshot")return {data:{...snapshot,paused:readOnly}};
  if(name.endsWith("_save")){
+  if(late)return {error:{code:"42501",message:"ranking prediction closed or unauthorized",details:"internal-detail"}};
   if(paused)return {error:pauseError};
   snapshot={...snapshot,ownPrediction:args.p_prediction};
   return {data:{...scope,prediction:args.p_prediction}};
@@ -41,6 +42,7 @@ const controller=RankingFixture.createRankingController({client:{rpc:async(name,
   snapshot={...snapshot,name:args.p_name,sportType:args.p_sport,deadline:args.p_deadline,config:args.p_config};
   return {data:{...snapshot,revision:"b".repeat(32),recovered:false}};
  }
+ if(name.endsWith("_close"))return {error:{code:"55P03",message:"internal-detail"}};
  if(name.endsWith("_review"))return {data:{...scope,revision:rev}};
  if(name.endsWith("_finalize")){
   snapshot={...snapshot,status:"finalized",result:args.p_result,ranking:[{playerId,name:"player",rank:1,score:25,breakdown:{version:1,scoreTenths:250,breakdown:[10,7,5,3].map((basePoints,i)=>({candidateId:pick.candidateIds[i],predictedRank:i+1,actualRank:i+1,basePoints,multiplierTenths:10,scoreTenths:basePoints*10}))}}]};
@@ -119,6 +121,10 @@ function fill(kind){
  check(!root.textContent.includes("internal-detail")&&!root.textContent.includes("保存応答・再取得"),"unsafe pause notice");
  paused=false;action("refresh").click();await idle();
  check(action("save")&&!root.textContent.includes("保存を一時停止")&&calls.filter(c=>c.name.endsWith("_save")).length===2,"refresh resent prediction or left stale pause");
+ late=true;fill("own");action("save").click();await idle();
+ check(!action("save")&&!root.querySelector("ol")&&root.textContent.includes("締切を過ぎたか")&&!root.textContent.includes("internal-detail"),"late save guidance");
+ check(root.scrollWidth<=root.clientWidth&&action("refresh").getBoundingClientRect().height>=44,"late save mobile layout");
+ late=false;
  snapshot={...snapshot,status:"open",canManage:false,canSubmit:false,predictionsPublic:true,ownPrediction:null,publishedPredictions:[]};
  await panel.refresh();
  const hasProvisionalNotice=()=>[...root.querySelectorAll("p")].some(p=>p.textContent.includes("暫定")&&p.textContent.includes("「再取得」を押してください"));
@@ -127,8 +133,11 @@ function fill(kind){
  snapshot={...snapshot,canManage:true,publishedPredictions:[{playerId,name:"player",prediction:pick}]};
  await panel.refresh();
  check(hasProvisionalNotice()&&action("close")&&!action("review-result"),"missing provisional manager notice");
+ action("close").click();await idle();
+ check(!action("close")&&root.textContent.includes("ほかの処理")&&!root.textContent.includes("internal-detail"),"lock conflict guidance");
  snapshot={...snapshot,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true,publishedPredictions:[]};
  controller.select(scope);await panel.refresh();
+ check(calls.filter(c=>c.name.endsWith("_save")).length===3&&calls.filter(c=>c.name.endsWith("_close")).length===1,"conflict caused automatic replay");
  check(!root.textContent.includes("暫定")&&!action("review-result")&&!action("finalize")&&root.textContent.includes("提出者ゼロ"),"zero submissions allowed futile finalize");
  snapshot={...snapshot,publishedPredictions:Array.from({length:200},(_,i)=>({playerId:"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"),name:"participant "+(i+1),prediction:pick}))};
  controller.select(scope);await panel.refresh();

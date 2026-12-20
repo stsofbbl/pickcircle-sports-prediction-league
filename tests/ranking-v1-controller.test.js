@@ -296,3 +296,59 @@ test("access loss after save acknowledgement never implies a failed write",async
   assert.equal(state.view,null);
   assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,1);
 });
+
+test("late save clears private data and distinguishes the exact deadline denial from lost access",async()=>{
+  const h=harness({...base,ownPrediction:pick});
+  await h.controller.refresh();
+  const rejection={code:"42501",message:"ranking prediction closed or unauthorized"};
+  h.respond(async()=>({error:rejection}));
+  await assert.rejects(h.controller.save(other),e=>e===rejection);
+  const state=h.controller.getState();
+  assert.equal(state.error,"prediction_closed_or_denied");
+  assert.equal(state.accessDenied,true);
+  assert.equal(state.writeStatus,"unknown");
+  assert.equal(state.view,null);
+  assert.equal(state.review,null);
+  h.respond(async()=>({data:{...closed,ownPrediction:pick,publishedPredictions:final.publishedPredictions}}));
+  const view=await h.controller.refresh();
+  assert.deepEqual(view.ownPrediction,pick);
+  assert.equal(view.actions.save,false);
+  assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,1);
+  h.respond(async()=>({error:rejection}));
+  await assert.rejects(h.controller.refresh());
+  assert.equal(h.controller.getState().error,"denied_reload_required");
+});
+
+test("a close lock conflict requires a fresh view, never an implicit second close",async()=>{
+  const h=harness({...closed,status:"open"});
+  await h.controller.refresh();
+  h.respond(async()=>({error:{code:"55P03",message:"internal-detail"}}));
+  await assert.rejects(h.controller.close(),e=>e.code==="55P03");
+  assert.equal(h.controller.getState().error,"write_lock_conflict");
+  assert.equal(h.controller.getState().view,null);
+  h.respond(async()=>({data:closed}));
+  await h.controller.refresh();
+  assert.equal(h.calls.filter(c=>c.name.endsWith("_close")).length,1);
+});
+
+test("only the attempted save can report a lock conflict or a deadline denial",async()=>{
+  const h=harness();
+  await h.controller.refresh();
+  h.status(()=>({error:{code:"42501",message:"ranking prediction closed or unauthorized"}}));
+  await assert.rejects(h.controller.save(pick));
+  assert.equal(h.controller.getState().error,"denied_reload_required");
+  assert.ok(!h.calls.some(c=>c.name.endsWith("_save")));
+
+  h.status(()=>({data:{actorId,leagueId,paused:false}}));
+  await h.controller.refresh();
+  h.respond(async()=>({error:{code:"55P03"}}));
+  await assert.rejects(h.controller.save(pick));
+  assert.equal(h.controller.getState().error,"write_lock_conflict");
+  h.respond(async()=>({data:base}));
+  await h.controller.refresh();
+  h.respond(async(name,args)=>name.endsWith("_save")
+    ?{data:{actorId,leagueId,eventId,prediction:args.p_prediction}}:{error:{code:"55P03"}});
+  await assert.rejects(h.controller.save(pick));
+  assert.equal(h.controller.getState().error,"confirmed_reload_failed");
+  assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,2);
+});

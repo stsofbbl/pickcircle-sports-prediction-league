@@ -24,8 +24,10 @@ function createRankingController({client}){
     state.accessDenied=denied;
   }
   function current(s){need(scope===s,"ranking selection changed");}
-  function errorKind(error,mutation,acknowledged){
+  function errorKind(error,mutation,acknowledged,attempt){
     if(acknowledged)return "confirmed_reload_failed";
+    if(attempt==="save"&&error?.code==="42501"&&error.message==="ranking prediction closed or unauthorized")return "prediction_closed_or_denied";
+    if((attempt==="close"||attempt==="save")&&error?.code==="55P03")return "write_lock_conflict";
     if(mutation&&error?.code==="55000"&&error.message==="ranking writes paused")return "writes_paused";
     if(error?.code==="PT409"&&error.message==="ranking prediction capacity reached")return "prediction_capacity_reached";
     if(error?.code==="PT409")return "conflict_reload_required";
@@ -72,7 +74,7 @@ function createRankingController({client}){
     const s=scope;
     state.busy=name;state.error=null;state.notice=null;
     if(!keepReview)state.review=null;
-    let acknowledged=false,blocked=null,readOnlyView=null;
+    let acknowledged=false,blocked=null,readOnlyView=null,attempt=null;
     try{
       if(mutation||name==="reviewDraft"||name==="reviewResult"){
         const status=await writeStatus();current(s);
@@ -88,6 +90,7 @@ function createRankingController({client}){
           throw new Error(blocked);
         }
       }
+      if(mutation)attempt=name;
       const value=await operation(s,()=>{acknowledged=true;});
       current(s);return copy(value);
     }catch(error){
@@ -98,7 +101,7 @@ function createRankingController({client}){
           state.accessDenied=true;
           blocked=null;
         }
-        state.error=blocked||errorKind(error,mutation,acknowledged);
+        state.error=blocked||errorKind(error,mutation,acknowledged,attempt);
       }
       throw error;
     }finally{

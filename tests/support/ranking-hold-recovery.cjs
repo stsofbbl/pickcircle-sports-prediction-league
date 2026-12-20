@@ -1,5 +1,6 @@
 // Synthetic data only. Only the new cluster accepts a post-backup change.
 const assert = require("node:assert/strict");
+const { verifyDeadline } = require("./ranking-deadline.cjs");
 const { holding } = require("./ranking-hold-switch.cjs");
 
 // Only the second member’s pick for this open event may change.
@@ -98,6 +99,13 @@ async function verifyRecovery(t, source, { actor, script, club, cup, restoreWith
       assert.equal(paused(sql), stop);
     });
   }
+  await t.test("deadline overlap excludes late requests and detects a stale backup", async (child) => {
+    const isolated = restoreWithRoles(child, source);
+    await verifyDeadline(isolated, {
+      actor, club, cup, history, restore: archive => restoreWithRoles(child, isolated, archive),
+      remove, verifyGate,
+    });
+  });
   sql(remove);
   verifyGate(sql);
   assert.equal(history(sql), before);
