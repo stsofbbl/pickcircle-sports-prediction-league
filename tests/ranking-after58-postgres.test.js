@@ -226,13 +226,17 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
       ? [read(path), read("tests/sql/fixtures/ranking-v1-production-membership.sql")] : [read(path)]);
     sql(["BEGIN;", ...install, "COMMIT;"].join("\n"));
     assert.equal(dataDigest(sql), initialData);
-    const verifyGate = (run, { withPages = false, withReads = false } = {}) => {
+    const verifyGate = (run, { withPages = false, withReads = false, withComparison = false } = {}) => {
       const checks = Object.entries(inspect(run, gate));
       assert.equal(checks.length, 8);
       for (const [category, check] of checks) {
-        // The pinned release must still reject the extra RPCs. Only
-        // inventory may fail, with precisely the expected 26 + 2 or 26 + 4 functions.
-        if (withPages && category === "function_inventory") {
+        // The original release gate must reject the exact extra objects.
+        if (withComparison && category === "function_inventory") {
+          assert.deepEqual(check, { ok: false, observed: "29" });
+        } else if (withComparison && category === "trigger_identity_and_enablement") {
+          assert.deepEqual(check, { ok: false, observed: "6" });
+          assert.equal(run("SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND left(tgname,11)='ranking_v1_';"), "7");
+        } else if (withPages && category === "function_inventory") {
           assert.deepEqual(check, { ok: false, observed: withReads ? "30" : "28" });
         } else {
           assert.equal(check.ok, true, category);

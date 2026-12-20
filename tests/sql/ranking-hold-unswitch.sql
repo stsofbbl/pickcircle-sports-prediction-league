@@ -6,7 +6,7 @@ DO $$ BEGIN
 END $$;
 LOCK TABLE public.events, public.predictions, public.results, public.scores IN ACCESS EXCLUSIVE MODE NOWAIT;
 DO $$ BEGIN
-  IF (SELECT paused FROM ranking_v1_private.write_gate WHERE singleton FOR UPDATE NOWAIT)
+  IF (SELECT paused OR (comparison_required AND ranking_v1_private.comparison_intact() IS NOT TRUE) FROM ranking_v1_private.write_gate WHERE singleton FOR UPDATE NOWAIT)
      IS DISTINCT FROM false OR
      NOT ranking_v1_private.gate_intact() THEN
     RAISE EXCEPTION 'cannot remove write gate';
@@ -20,5 +20,6 @@ DROP FUNCTION public.ranking_v1_api_write_status(uuid,uuid);
 DROP FUNCTION ranking_v1_private.gate_intact();
 DROP FUNCTION ranking_v1_private.guard_write_gate();
 DROP FUNCTION ranking_v1_private.set_hold(boolean);
+DROP FUNCTION ranking_v1_private.comparison_intact();
 DROP TABLE ranking_v1_private.write_gate;
 COMMIT;

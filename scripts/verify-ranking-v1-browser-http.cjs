@@ -333,6 +333,10 @@ async function browser(){
   sql(fixture+read("tests/sql/ranking-hold-switch.sql"));
   await checkPause("SELECT ranking_v1_private.set_hold(true);","SELECT ranking_v1_private.set_hold(false);");
   console.log("PASS: authenticated single-row pause and resume, no automatic save");
+  const withdrawal="public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb)";
+  await checkPause("REVOKE EXECUTE ON FUNCTION "+withdrawal+" FROM authenticated;",
+    "GRANT EXECUTE ON FUNCTION "+withdrawal+" TO authenticated;");
+  console.log("PASS: missing comparison permission stopped stale form, read-only refresh, no replay on repair");
   await a.call("save",ids);
   await m.call("verifyStatus",name,"未予想");
   await second.call("enter",name);

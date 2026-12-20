@@ -1,6 +1,7 @@
 // Synthetic data only. Only the new cluster accepts a post-backup change.
 const assert = require("node:assert/strict");
 const { verifyCheckedSave, installComparison, removeComparison } = require("./ranking-checked-save.cjs");
+const { verifyComparisonDrift, verifyQueuedClient, verifyPausedRestore } = require("./ranking-comparison-cutover.cjs");
 const { verifyDeadline } = require("./ranking-deadline.cjs");
 const { verifyCheckedCapacity } = require("./ranking-checked-capacity.cjs");
 const { holding } = require("./ranking-hold-switch.cjs");
@@ -30,8 +31,9 @@ async function verifyRecovery(t, source, { actor, script, club, cup, restoreWith
   const snapshot = (run, user = 2) => JSON.parse(run(actor(user) +
     `SELECT public.ranking_v1_api_snapshot('${club}','${cup}',auth.uid()); COMMIT;`));
   const changed = { version: 1, candidateIds: ["d", "c", "b", "a"] };
-  const save = actor(2) + `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),
+  const oldSaveSql = `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),
     '${JSON.stringify(changed)}')->'prediction'='${JSON.stringify(changed)}'::jsonb;`;
+  const save = actor(2) + oldSaveSql;
   const before = history(sql);
   const pickId = sql(actor(2) + `SELECT id FROM public.predictions
     WHERE event_id='${cup}' AND user_id=auth.uid(); COMMIT;`);
@@ -53,6 +55,22 @@ async function verifyRecovery(t, source, { actor, script, club, cup, restoreWith
   };
   assert.notDeepEqual(original, changed);
   sql(script("switch"));
+  await t.test("comparison drift stops writes and prevents restart", child => {
+    const run = restoreWithRoles(child, source).sql;
+    verifyComparisonDrift(run, { actor, status, oldSaveSql, toggle });
+    assert.equal(history(run), before);
+  });
+  await t.test("queued old client follows commit or disconnect at cutover", async child => {
+    const isolated = restoreWithRoles(child, source);
+    await verifyQueuedClient(isolated, { save, remove, switchSql: script("switch"), verifyGate });
+    assert.equal(history(isolated.sql), before);
+  });
+  await t.test("paused comparison survives restore, interrupted removal and reinstall", async child => {
+    const restore = db => restoreWithRoles(child, db);
+    await verifyPausedRestore(restore(source), restore, { actor, club, cup, save, toggle, paused, snapshot,
+      original, changed, history, verifyPrivacy });
+    assert.equal(history(sql), before);
+  });
   await t.test("two devices cannot overwrite a concurrent prediction or recreate a removed one", async child => {
     const beforeRace = history(sql);
     await verifyCheckedSave(restoreWithRoles(child, source), { actor, club, cup, verifyGate, removeGateSql: remove });

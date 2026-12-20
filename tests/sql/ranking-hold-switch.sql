@@ -20,17 +20,73 @@ LOCK TABLE public.events, public.predictions, public.results, public.scores IN S
 
 CREATE TABLE ranking_v1_private.write_gate (
   singleton boolean PRIMARY KEY CHECK (singleton),
-  paused boolean NOT NULL
+  paused boolean NOT NULL,
+  comparison_required boolean NOT NULL DEFAULT false
 );
 ALTER TABLE ranking_v1_private.write_gate ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON ranking_v1_private.write_gate FROM PUBLIC,anon,authenticated;
-INSERT INTO ranking_v1_private.write_gate VALUES (true,false);
+INSERT INTO ranking_v1_private.write_gate(singleton,paused) VALUES (true,false);
+
+-- Pin the optional comparison layer separately from the immutable release checks.
+-- Missing functions, extra overloads or changed ownership/ACLs must not allow resume.
+CREATE FUNCTION ranking_v1_private.comparison_intact() RETURNS boolean
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $f$
+  WITH expected(signature, names, result, private_fn, digest) AS (VALUES
+    ('ranking_v1_private.compare_prediction()', NULL::text[], 'trigger', true,
+     'ceebf919f47a2bcc5f454e08d1361e7905392ab2673d311e0988624e3e05371a'),
+    ('public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb)',
+     ARRAY['p_league_id','p_event_id','p_actor_id','p_prediction','p_expected'], 'jsonb', false,
+     '37595c90da2bab04d70938f93f44d5a49545be7444ecba80e78de8e83033072d'),
+    ('public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb)',
+     ARRAY['p_league_id','p_event_id','p_actor_id','p_expected'], 'boolean', false,
+     '23a8d23250b128765d4ff624180805bf978ba19a9718da27d15a7e87a83df741')
+  )
+  SELECT count(*)=3 AND
+    (SELECT count(*) FROM pg_proc f WHERE
+      (f.pronamespace='public'::regnamespace AND f.proname IN ('ranking_v1_api_checked_save','ranking_v1_api_checked_withdraw'))
+      OR (f.pronamespace='ranking_v1_private'::regnamespace AND f.proname='compare_prediction'))=3
+    AND (SELECT count(*)=1 AND bool_and(t.tgrelid='public.predictions'::regclass
+      AND NOT t.tgisinternal AND t.tgname='ranking_v1_require_comparison'
+      AND t.tgenabled='O' AND t.tgtype=31 AND t.tgqual IS NULL AND t.tgnargs=0 AND t.tgattr=''::int2vector)
+      FROM pg_trigger t WHERE t.tgfoid=to_regprocedure('ranking_v1_private.compare_prediction()'))
+    AND (SELECT count(*) FROM pg_class WHERE oid IN ('public.events'::regclass,'public.predictions'::regclass)
+      AND relrowsecurity)=2
+  FROM expected e JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
+  WHERE p.proowner='postgres'::regrole AND p.prosecdef=e.private_fn AND p.prokind='f'
+    AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
+    AND NOT p.proisstrict AND NOT p.proretset AND p.provolatile='v' AND p.pronargdefaults=0
+    AND p.proargnames IS NOT DISTINCT FROM e.names AND p.prorettype=e.result::regtype
+    AND p.proconfig=CASE WHEN e.private_fn THEN ARRAY['search_path=""']
+      ELSE ARRAY['search_path=""','yoso.prediction_comparison='] END
+    AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=e.digest
+    AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
+    AND has_function_privilege('authenticated',p.oid,'EXECUTE') = (NOT e.private_fn)
+    AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+      WHERE a.grantee<>p.proowner AND (e.private_fn OR a.grantee<>'authenticated'::regrole OR a.is_grantable))
+$f$;
+REVOKE ALL ON FUNCTION ranking_v1_private.comparison_intact() FROM PUBLIC,anon,authenticated;
+
+-- Keep the name filter below in sync with the overload count in comparison_intact().
+-- In HTTP tests the comparison layer is installed first. In restore tests
+-- installation can happen later and makes the requirement sticky until teardown.
+DO $$ BEGIN
+  IF current_database()='yoso_ranking_v1_test' OR EXISTS (
+    SELECT FROM pg_proc WHERE (pronamespace='public'::regnamespace
+      AND proname IN ('ranking_v1_api_checked_save','ranking_v1_api_checked_withdraw'))
+      OR (pronamespace='ranking_v1_private'::regnamespace AND proname='compare_prediction')
+  ) THEN
+    IF ranking_v1_private.comparison_intact() IS NOT TRUE THEN
+      RAISE EXCEPTION 'incomplete comparison gate';
+    END IF;
+    UPDATE ranking_v1_private.write_gate SET comparison_required=true WHERE singleton;
+  END IF;
+END $$;
 
 -- Take the shared row lock only on ranking writes. No waiting behind a
 -- transition, and no permission to proceed if the control row is missing.
 CREATE FUNCTION ranking_v1_private.guard_write_gate() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
-DECLARE is_ranking boolean; stopped boolean;
+DECLARE is_ranking boolean; stopped boolean; needs_comparison boolean;
 BEGIN
   IF TG_TABLE_NAME='events' THEN
     is_ranking := OLD.preset_type='ranking_v1' OR NEW.preset_type='ranking_v1';
@@ -40,11 +96,12 @@ BEGIN
   END IF;
   IF is_ranking THEN
     BEGIN
-      SELECT paused INTO stopped FROM ranking_v1_private.write_gate WHERE singleton FOR SHARE NOWAIT;
+      SELECT paused,comparison_required INTO stopped,needs_comparison
+        FROM ranking_v1_private.write_gate WHERE singleton FOR SHARE NOWAIT;
     EXCEPTION WHEN lock_not_available THEN
       stopped := true;
     END;
-    IF stopped IS DISTINCT FROM false THEN
+    IF stopped IS DISTINCT FROM false OR (needs_comparison AND ranking_v1_private.comparison_intact() IS NOT TRUE) THEN
       RAISE EXCEPTION 'ranking writes paused' USING ERRCODE='55000';
     END IF;
   END IF;
@@ -76,12 +133,16 @@ REVOKE ALL ON FUNCTION ranking_v1_private.gate_intact() FROM PUBLIC,anon,authent
 -- Owner only. A successful transition never overtakes a ranking writer.
 CREATE FUNCTION ranking_v1_private.set_hold(target boolean) RETURNS boolean
 LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $f$
-DECLARE current_value boolean;
+DECLARE current_value boolean; needs_comparison boolean;
 BEGIN
   IF NOT ranking_v1_private.gate_intact() THEN
     RAISE EXCEPTION 'incomplete write gate';
   END IF;
-  SELECT paused INTO STRICT current_value FROM ranking_v1_private.write_gate WHERE singleton FOR UPDATE NOWAIT;
+  SELECT paused,comparison_required INTO STRICT current_value,needs_comparison
+    FROM ranking_v1_private.write_gate WHERE singleton FOR UPDATE NOWAIT;
+  IF NOT target AND needs_comparison AND ranking_v1_private.comparison_intact() IS NOT TRUE THEN
+    RAISE EXCEPTION 'incomplete comparison gate';
+  END IF;
   IF current_value IS DISTINCT FROM target THEN
     UPDATE ranking_v1_private.write_gate SET paused=target WHERE singleton;
   END IF;
@@ -99,7 +160,8 @@ BEGIN
     OR public.is_league_member(p_league_id) IS NOT TRUE THEN
     RAISE EXCEPTION 'ranking scope denied' USING ERRCODE='42501';
   END IF;
-  SELECT paused INTO stopped FROM ranking_v1_private.write_gate WHERE singleton;
+  SELECT paused OR (comparison_required AND ranking_v1_private.comparison_intact() IS NOT TRUE)
+    INTO stopped FROM ranking_v1_private.write_gate WHERE singleton;
   RETURN jsonb_build_object('actorId',auth.uid(),'leagueId',p_league_id,'paused',
     stopped IS DISTINCT FROM false OR NOT ranking_v1_private.gate_intact());
 END $f$;

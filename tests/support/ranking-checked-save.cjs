@@ -6,9 +6,9 @@ const { holding } = require("./ranking-hold-switch.cjs");
 const withdrawal = "public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb)";
 const signature = "public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb)";
 
+const setupSql = fs.readFileSync(path.join(__dirname, "../sql/ranking-v1-checked-save.sql"), "utf8");
 function installComparison(sql) {
-  const setup = fs.readFileSync(path.join(__dirname, "../sql/ranking-v1-checked-save.sql"), "utf8");
-  sql("BEGIN;\n" + setup + "\nCOMMIT;");
+  sql("BEGIN;\n" + setupSql + "\nCOMMIT;");
   for (const name of [signature, withdrawal]) {
     assert.equal(sql(`SELECT NOT has_function_privilege('anon','${name}','EXECUTE')
       AND has_function_privilege('authenticated','${name}','EXECUTE')
@@ -16,13 +16,13 @@ function installComparison(sql) {
   }
 }
 
-function removeComparison(sql) {
-  sql(`BEGIN;
+const removalSql = `
     DROP TRIGGER ranking_v1_require_comparison ON public.predictions;
     DROP FUNCTION ranking_v1_private.compare_prediction();
     DROP FUNCTION ${withdrawal};
-    DROP FUNCTION ${signature};
-    COMMIT;`);
+    DROP FUNCTION ${signature};`;
+function removeComparison(sql) {
+  sql("BEGIN;" + removalSql + "COMMIT;");
 }
 
 async function compete(copy, leader, follower, disconnect) {
@@ -116,11 +116,11 @@ async function verifyCheckedSave(copy, { actor, club, cup, verifyGate, removeGat
   await race(null, false);
   deletePrediction(first);
   await race(null, true);
+  sql(removeGateSql);
   removeComparison(sql);
   assert.ok(sql(actor(2) + oldSave + "ROLLBACK;"));
-  sql(removeGateSql);
   verifyGate(sql);
   assert.deepEqual(view(), second);
 }
 
-module.exports = { compete, verifyCheckedSave, installComparison, removeComparison };
+module.exports = { setupSql, removalSql, compete, verifyCheckedSave, installComparison, removeComparison };

@@ -88,3 +88,14 @@ BEGIN
 END $f$;
 REVOKE ALL ON FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb) FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb) TO authenticated;
+
+-- The restore fixture already has the switch. The HTTP fixture installs it later.
+DO $$ BEGIN
+ IF current_database()='ranking_hold_test' THEN
+   PERFORM FROM ranking_v1_private.write_gate WHERE singleton FOR UPDATE NOWAIT;
+   IF NOT FOUND OR ranking_v1_private.comparison_intact() IS NOT TRUE THEN
+     RAISE EXCEPTION 'incomplete comparison gate';
+   END IF;
+   UPDATE ranking_v1_private.write_gate SET comparison_required=true WHERE singleton;
+ END IF;
+END $$;
