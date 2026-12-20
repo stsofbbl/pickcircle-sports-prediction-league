@@ -76,18 +76,20 @@ function legacyRemoval(db) {
 
 // Wait for observed lock contention, not a guessed duration or a second
 // call after the first transaction commits.
+async function waitForActivity(db, condition, completion) {
+  for (let attempt = 0; attempt < 150; attempt++) {
+    if (db(`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND ${condition});`) === "t") return;
+    await Promise.race([completion, new Promise((resolve) => setTimeout(resolve, 20))]);
+  }
+  throw Error("expected PostgreSQL lock state was not observed");
+}
+
 async function race(db, openSession, user, statement, loserCode, secondUser = user, secondStatement = statement) {
   const first = openSession(copyName);
   const second = openSession(copyName);
   const both = Promise.all([first.done, second.done]);
 
-  async function waitFor(condition) {
-    for (let attempt = 0; attempt < 150; attempt++) {
-      if (db(`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE datname=current_database() AND ${condition});`) === "t") return;
-      await Promise.race([both, new Promise((resolve) => setTimeout(resolve, 20))]);
-    }
-    throw Error("expected PostgreSQL lock state was not observed");
-  }
+  const waitFor = condition => waitForActivity(db, condition, both);
   try {
     first.input.write(`SET application_name='winner'; BEGIN; ${as(user, statement)}\n`);
     await waitFor("application_name='winner' AND state='idle in transaction' AND query='RESET ROLE;'");
@@ -585,6 +587,12 @@ test("legacy and scoped reviews serialize opposing decisions in both orders", as
   }
 });
 
+function reviewSnapshot(sql) {
+  return sql(`SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM public.league_join_requests r;
+    SELECT jsonb_agg(to_jsonb(k) ORDER BY request_id) FROM reinvite.review_keys k;
+    SELECT jsonb_agg(to_jsonb(m) ORDER BY league_id,user_id) FROM public.league_members m;`);
+}
+
 test("offline restore rejects stale history and retires both old review paths before reopening", t => {
   if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
   const cluster = disposableDatabase(t);
@@ -609,20 +617,18 @@ test("offline restore rejects stale history and retires both old review paths be
   const probe = (sql, row) => JSON.parse(sql("BEGIN;" + as(owner, decide(row, true)) + "ROLLBACK;")).request_status;
   assert.equal(probe(obsolete.sql, closed), "approved");
   assert.equal(probe(current.sql, open), "approved");
-  const snapshot = sql => sql(`SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM public.league_join_requests r;
-    SELECT jsonb_agg(to_jsonb(k) ORDER BY request_id) FROM reinvite.review_keys k;`);
-  const original = snapshot(db);
+  const original = reviewSnapshot(db);
   // Synthetic, quiescent databases only. Rotation cannot recover lost decisions.
   function cutover(copy, end) {
-    if (snapshot(copy) !== original) throw Error("review history or keys differ");
+    if (reviewSnapshot(copy) !== original) throw Error("review snapshot differs");
     copy(`BEGIN;
       REVOKE EXECUTE ON FUNCTION public.review_club_join_request(uuid,boolean) FROM PUBLIC,anon,authenticated;
       UPDATE reinvite.review_keys SET review_key=gen_random_uuid();
       ${end};`);
   }
-  assert.throws(() => cutover(obsolete.sql, "COMMIT"), /history or keys differ/);
+  assert.throws(() => cutover(obsolete.sql, "COMMIT"), /snapshot differs/);
   cutover(current.sql, "ROLLBACK");
-  assert.equal(snapshot(current.sql), original);
+  assert.equal(reviewSnapshot(current.sql), original);
   assert.equal(current.sql("BEGIN;" + as(owner, review(pendingId, false)) + "ROLLBACK;"), "rejected");
   cutover(current.sql, "COMMIT");
   expectFailure(current.sql, owner, review(pendingId, false));
@@ -635,5 +641,105 @@ test("offline restore rejects stale history and retires both old review paths be
   assert.equal(actor(current.sql, visitor, membership), "member");
   assert.equal(actor(current.sql, member, history), prior + ":rejected");
   assert.equal(actor(db, visitor, membership), "");
-  assert.equal(snapshot(db), original);
+  assert.equal(reviewSnapshot(db), original);
+});
+
+// These grants cover only the four application entry points in this fixture.
+// Commit their removal independently so a lock timeout cannot reopen writes.
+const pauseApplications = `REVOKE EXECUTE ON FUNCTION public.request_club_join(uuid),
+  reinvite.accept(uuid),public.review_club_join_request(uuid,boolean),
+  public.decide_club_request(uuid,uuid,uuid,boolean) FROM PUBLIC,anon,authenticated;`;
+const lockApplications = "LOCK TABLE public.league_join_requests, reinvite.review_keys, public.league_members IN EXCLUSIVE MODE";
+
+function assertOtherPathsPaused(db, card) {
+  expectFailure(db, owner, review(card.request_id, false));
+  expectFailure(db, visitor, request);
+  for (const rpc of ["public.request_club_join(uuid)", "reinvite.accept(uuid)"]) {
+    assert.equal(db(`SELECT has_function_privilege('authenticated','${rpc}','EXECUTE');`), "f", rpc);
+  }
+}
+
+function assertPaused(db, card) {
+  assertOtherPathsPaused(db, card);
+  expectFailure(db, owner, decide(card, false));
+}
+
+async function backupWithQueuedReview(source, card, pendingCard, scoped, commit) {
+  const statement = scoped ? decide(card, true) : review(card.request_id, true);
+  const db = source.sql;
+  const blocker = source.open(), reviewer = source.open(), gate = source.open();
+  const sessions = [blocker, reviewer, gate];
+  const done = Promise.all(sessions.map(session => session.done));
+  const wait = condition => waitForActivity(db, condition, done);
+  try {
+    blocker.input.write(`SET application_name='holder'; BEGIN;
+      SELECT id FROM public.league_join_requests WHERE id='${card.request_id}' FOR UPDATE;\n`);
+    await wait("application_name='holder' AND state='idle in transaction'");
+    reviewer.input.end(`SET application_name='reviewer'; BEGIN; ${as(owner, statement)} ${commit ? "COMMIT" : "ROLLBACK"};\n`);
+    await wait("application_name='reviewer' AND cardinality(pg_blocking_pids(pid))>0");
+
+    db("BEGIN;" + pauseApplications + "COMMIT;");
+    db(`BEGIN; SET LOCAL lock_timeout='100ms'; ${failingStatement(lockApplications, "55P03")}; ROLLBACK;`);
+    assertPaused(db, pendingCard);
+    gate.input.write(`SET application_name='drain'; BEGIN; SET LOCAL lock_timeout='5s'; ${lockApplications};\n`);
+    await wait("application_name='drain' AND cardinality(pg_blocking_pids(pid))>0");
+    blocker.input.end("COMMIT;\n");
+    assert.match(await reviewer.done, /approved/);
+    await wait("application_name='drain' AND state='idle in transaction'");
+    // EXCLUSIVE still permits the separate pg_dump connection to read.
+    const expected = reviewSnapshot(db);
+    const dump = source.backup();
+    assert.equal(db(`SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON l.pid=a.pid
+      WHERE a.datname=current_database() AND a.application_name='drain' AND l.granted
+        AND l.mode='ExclusiveLock' AND l.locktype='relation' AND l.relation IN
+        ('public.league_join_requests'::regclass,'reinvite.review_keys'::regclass,'public.league_members'::regclass);`), "3");
+    gate.input.end("COMMIT;\n");
+    await done;
+    return { dump, expected };
+  } finally {
+    for (const { input } of sessions) if (!input.writableEnded) input.end("ROLLBACK;\n");
+    await Promise.allSettled([done, ...sessions.map(session => session.done)]);
+  }
+}
+
+test("restore waits for reviews already queued when applications pause", async t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  for (const scoped of [false, true]) for (const commit of [true, false]) {
+    await t.test((scoped ? "scoped" : "legacy") + (commit ? " commit" : " rollback"), async child => {
+      const cluster = disposableDatabase(child);
+      installLinkedAccounts(cluster.sql);
+      const source = cluster.createDatabase(copyName);
+      source.restore(cluster.backup());
+      const db = source.sql;
+      db("BEGIN;\n" + apply + "\nCOMMIT;");
+      const key = actor(db, member, request);
+      const other = actor(db, visitor, request);
+      const cards = JSON.parse(actor(db, owner, queue));
+      const card = cards.find(row => row.request_id === key);
+      const pendingCard = cards.find(row => row.request_id === other);
+      const before = reviewSnapshot(db);
+      const { dump, expected } = await backupWithQueuedReview(source, card, pendingCard, scoped, commit);
+      assert.equal(expected === before, !commit);
+      const restored = cluster.createDatabase("after_wait");
+      restored.restore(dump);
+      const copy = restored.sql;
+      assert.equal(reviewSnapshot(copy), expected);
+      assert.equal(actor(copy, member, history), key + (commit ? ":approved" : ":pending"));
+      assert.equal(actor(copy, member, membership), commit ? "member" : "");
+      assertPaused(copy, pendingCard);
+      const restart = `UPDATE reinvite.review_keys SET review_key=gen_random_uuid();
+        GRANT EXECUTE ON FUNCTION public.decide_club_request(uuid,uuid,uuid,boolean) TO authenticated;`;
+      copy("BEGIN;" + restart + "ROLLBACK;");
+      assertPaused(copy, pendingCard);
+      assert.equal(reviewSnapshot(copy), expected);
+      copy("BEGIN;" + restart + "COMMIT;");
+      assertOtherPathsPaused(copy, pendingCard);
+      expectFailure(copy, owner, decide(pendingCard, false));
+      expectFailure(copy, owner, decide(card, false));
+      const refreshed = JSON.parse(actor(copy, owner, queue)).find(row => row.request_id === other);
+      assert.equal(JSON.parse(actor(copy, owner, decide(refreshed, false))).request_status, "rejected");
+      assert.equal(actor(copy, member, history), key + (commit ? ":approved" : ":pending"));
+      assert.equal(reviewSnapshot(db), expected);
+    });
+  }
 });
