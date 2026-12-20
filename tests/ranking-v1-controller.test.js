@@ -16,8 +16,11 @@ function harness(initial=base){
   const controller=createRankingController({client:{rpc:async(name,args)=>{
     if(name==="ranking_v1_api_write_status")return status();
     calls.push({name,args});
-    if(handler)return handler(name,args);
-    return {data:snapshot,error:null};
+    const response=handler?await handler(name,args):{data:snapshot,error:null};
+    if(name!=="ranking_v1_api_read"||response.error)return response;
+    const hold=await status();
+    if(hold.error?.code==="42501")return hold;
+    return {data:{...response.data,paused:hold.data?.paused}};
   }}});
   controller.select({actorId,leagueId,eventId});
   return {controller,calls,status:f=>{status=f;},set:next=>{snapshot=next;},respond:f=>{handler=f;}};
@@ -46,7 +49,7 @@ test("save is server-confirmed then reloaded, no automatic retry",async()=>{
   const view=await h.controller.save(pick);
   assert.deepEqual(view.ownPrediction,pick);
   assert.equal(h.controller.getState().notice,"server_acknowledged_and_reloaded");
-  assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_snapshot","ranking_v1_api_save","ranking_v1_api_snapshot"]);
+  assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read","ranking_v1_api_save","ranking_v1_api_read"]);
 });
 test("acknowledged save plus failed reload is not reported as unsaved or success view",async()=>{
   const h=harness();await h.controller.refresh();
@@ -106,7 +109,7 @@ test("zero submissions hide result review and prevent futile RPC",async()=>{
  assert.equal(v.actions.reviewResult,false);
  await assert.rejects(h.controller.reviewResult(pick),/unavailable/);
  await assert.rejects(h.controller.finalize(),/unavailable/);
- assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_snapshot"]);
+ assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read"]);
 });
 test("capacity failure is specific, clears stale view and preserves mutation uncertainty",async()=>{
  const h=harness();await h.controller.refresh();
@@ -126,7 +129,7 @@ test("a full event reports a rejected new submission without retrying",async()=>
  h.respond(async()=>({error:{code:"PT409",message:"ranking prediction capacity reached"}}));
  await assert.rejects(h.controller.save(pick));
  assert.equal(h.controller.getState().error,"prediction_capacity_reached");
- assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_snapshot","ranking_v1_api_save"]);
+ assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read","ranking_v1_api_save"]);
 });
 
 test("only a matching rejected write reports a pause, with no automatic retry",async()=>{
@@ -138,7 +141,7 @@ test("only a matching rejected write reports a pause, with no automatic retry",a
   await assert.rejects(h.controller.save(pick));
   assert.equal(h.controller.getState().error,expected);
   assert.equal(h.controller.getState().view,null);
-  assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_snapshot","ranking_v1_api_save"]);
+  assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read","ranking_v1_api_save"]);
  }
  const h=harness();await h.controller.refresh();
  h.respond(async name=>name.endsWith("_save")?{data:{actorId,leagueId,eventId,prediction:pick}}:{error:paused});
@@ -162,7 +165,7 @@ test("a pause or unknown status keeps reads but removes all write actions",async
   assert.equal((await h.controller.refresh()).actions.reviewResult,false);
   h.set(final);
   assert.equal((await h.controller.refresh()).ranking[0].score,25);
-  assert.ok(h.calls.every(c=>c.name.endsWith("_snapshot")));
+  assert.ok(h.calls.every(c=>c.name.endsWith("_read")));
  }
 });
 
@@ -176,7 +179,7 @@ test("a fresh pause between display and submission prevents dispatch, refresh ne
  assert.equal(h.controller.getState().error,"writes_paused");
  h.status(()=>({data:{actorId,leagueId,paused:false}}));
  assert.ok((await h.controller.refresh()).actions.save);
- assert.deepEqual(h.calls.map(c=>c.name),Array(3).fill("ranking_v1_api_snapshot"));
+ assert.deepEqual(h.calls.map(c=>c.name),Array(3).fill("ranking_v1_api_read"));
 });
 
 test("a delayed pre-write check cannot submit under a changed scope",async()=>{
@@ -191,7 +194,7 @@ test("a delayed pre-write check cannot submit under a changed scope",async()=>{
  assert.equal(h.calls.length,1);
 });
 
-test("a denied status clears the whole view even when a concurrent snapshot succeeds",async()=>{
+test("a denied combined read clears the whole view",async()=>{
  const h=harness();await h.controller.refresh();
  h.status(()=>({error:{code:"42501"}}));
  await assert.rejects(h.controller.refresh(),e=>e.code==="42501");
@@ -205,5 +208,51 @@ test("an unavailable status never dispatches a pending creation or a save",async
  await assert.rejects(h.controller.save(pick),/write_status_unknown/);
  await assert.rejects(h.controller.createDraft({}),/write_status_unknown/);
  assert.equal(h.controller.getState().error,"write_status_unknown");
- assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_snapshot"]);
+ assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read"]);
+});
+
+test("catalog, detail and save use five requests including a fresh pre-save check",async()=>{
+  const wire=[];
+  const controller=createRankingController({client:{async rpc(name,args){
+    wire.push([name,args.p_view]);
+    if(name==="ranking_v1_api_read"){
+      if(args.p_view==="list")return {data:{actorId,leagueId,events:[],truncated:false,paused:false}};
+      assert.equal(args.p_id,eventId);
+      return {data:{...base,paused:false,ownPrediction:wire.length===5?pick:null}};
+    }
+    if(name==="ranking_v1_api_write_status")return {data:{actorId,leagueId,paused:false}};
+    assert.equal(name,"ranking_v1_api_save");
+    return {data:{actorId,leagueId,eventId,prediction:args.p_prediction}};
+  }}});
+  controller.select({actorId,leagueId});
+  await controller.list();
+  controller.select({actorId,leagueId,eventId});
+  await controller.refresh();
+  assert.deepEqual((await controller.save(pick)).ownPrediction,pick);
+  assert.deepEqual(wire.map(([name,view])=>view||name),["list","snapshot","ranking_v1_api_write_status","ranking_v1_api_save","snapshot"]);
+});
+
+test("failed draft lookup checks membership separately and never reuses prior write permission",async()=>{
+  const h=harness();
+  await h.controller.refresh();
+  h.respond(async()=>({error:{code:"42501"}}));
+  await assert.rejects(h.controller.verifyCreation());
+  assert.equal(h.controller.getState().writeStatus,"ready");
+  h.status(()=>({error:{code:"42501"}}));
+  await assert.rejects(h.controller.verifyCreation());
+  assert.equal(h.controller.getState().writeStatus,"unknown");
+  assert.equal(h.controller.getState().view,null);
+  assert.ok(h.calls.every(c=>c.name==="ranking_v1_api_read"));
+});
+
+test("a denied recovery check overrides a malformed draft that claimed writes were ready",async()=>{
+  const controller=createRankingController({client:{async rpc(name){
+    if(name==="ranking_v1_api_read")return {data:{...base,name:"",status:"draft",paused:false}};
+    assert.equal(name,"ranking_v1_api_write_status");
+    return {error:{code:"42501"}};
+  }}});
+  controller.select({actorId,leagueId,eventId});
+  await assert.rejects(controller.verifyCreation(),error=>error.code==="42501");
+  assert.equal(controller.getState().writeStatus,"unknown");
+  assert.equal(controller.getState().view,null);
 });

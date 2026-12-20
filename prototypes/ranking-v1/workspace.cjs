@@ -80,7 +80,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     const request=pending;request.checked=false;
     void perform(async version=>{
       try{
-        const v=await controller.refresh();
+        const v=await controller.verifyCreation();
         if(!current(version))return;
         if(!sameDraft(v,request)){message="同じIDの大会内容が異なります。新規作成は停止しています。";return;}
         try{journal.complete(context,request);}catch(_){message="作成済み大会を確認しましたが、復旧情報を消去できません。再取得してください。";return;}

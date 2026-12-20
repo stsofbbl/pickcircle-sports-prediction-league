@@ -226,14 +226,14 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
       ? [read(path), read("tests/sql/fixtures/ranking-v1-production-membership.sql")] : [read(path)]);
     sql(["BEGIN;", ...install, "COMMIT;"].join("\n"));
     assert.equal(dataDigest(sql), initialData);
-    const verifyGate = (run, { withPages = false } = {}) => {
+    const verifyGate = (run, { withPages = false, withReads = false } = {}) => {
       const checks = Object.entries(inspect(run, gate));
       assert.equal(checks.length, 8);
       for (const [category, check] of checks) {
-        // The pinned release must still reject the two extra RPCs. Only
-        // inventory may fail, with precisely the expected 26 + 2 functions.
+        // The pinned release must still reject the extra RPCs. Only
+        // inventory may fail, with precisely the expected 26 + 2 or 26 + 4 functions.
         if (withPages && category === "function_inventory") {
-          assert.deepEqual(check, { ok: false, observed: "28" });
+          assert.deepEqual(check, { ok: false, observed: withReads ? "30" : "28" });
         } else {
           assert.equal(check.ok, true, category);
         }

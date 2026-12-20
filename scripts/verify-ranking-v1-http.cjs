@@ -106,6 +106,10 @@ async function verifyCatalogPages(outsider,member){
   const cursor={eventId:last.id,deadline:last.prediction_deadline};
   const rest=await catalog.accepting(cursor);
   assert.equal(rest.truncated,false);
+  const bundled=createRankingApi({client:outsider.client,includeStatus:true,
+    getScope:()=>({actorId:outsider.uid,leagueId:otherClub,generation:1})});
+  assert.deepEqual(plain(await bundled.list(after)),{...plain(tail),paused:false});
+  assert.deepEqual(plain(await bundled.accepting(cursor)),{...plain(rest),paused:false});
   const byDeadline=JSON.parse(sql(`SELECT json_agg(id ORDER BY prediction_deadline,id) FROM public.events
     WHERE league_id='${otherClub}' AND preset_type='ranking_v1' AND status='open' AND prediction_deadline>statement_timestamp()`));
   assert.deepEqual(plain([...active.events,...rest.events].map(e=>e.id)),byDeadline);
@@ -162,12 +166,16 @@ async function main(){
   console.log("PASS: own submission flag and unsubmitted results isolated between two accounts");
   const memberView=createRankingController({client:member.client});
   memberView.select({actorId:member.uid,leagueId:club,eventId:event});
+  const startRead=wire.length;
   assert.ok((await memberView.list()).items.some(e=>e.eventId===event));
   const privateView=await memberView.refresh();
   assert.deepEqual(plain(privateView.ownPrediction),second);
   assert.equal(privateView.actions.save,true);
   assert.equal(privateView.publishedPredictions.length,0);
   assert.equal((await memberView.save(second)).ownPrediction.candidateIds[0],"b");
+  assert.deepEqual(wire.slice(startRead).map(w=>w.path.split("/").at(-1)),
+    ["read","read","write_status","save","read"].map(name=>"ranking_v1_api_"+name));
+  console.log("PASS: five HTTP requests for catalog, detail, pre-save check, save and reload");
   const before=await m.api.snapshot();
   assert.deepEqual(plain(before.ownPrediction),second);
   assert.equal(before.predictionsPublic,false);
@@ -238,7 +246,7 @@ async function main(){
   ok(await resumed.auth.signOut());
   await assert.rejects(m2.api.snapshot());
   const rpcNames=new Set(wire.filter(w=>w.path.startsWith("/rest/v1/rpc/ranking_v1_api_")).map(w=>w.path.split("/").at(-1)));
-  assert.equal(rpcNames.size,13);
-  console.log("PASS: real GoTrue login + SDK + PostgREST, 13 RPCs including write status and accepting catalog, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
+  assert.equal(rpcNames.size,14);
+  console.log("PASS: real GoTrue login + SDK + PostgREST, 14 RPCs including write status and accepting catalog, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

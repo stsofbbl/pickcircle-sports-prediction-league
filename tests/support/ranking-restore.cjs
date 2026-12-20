@@ -85,6 +85,24 @@ function restoreWithRoles(t, source) {
 }
 
 function verifyPageAccess(sql) {
+  const read = (user, view, id = "NULL", missing = false) => JSON.parse(asUser(sql, user,
+    `SELECT public.ranking_v1_api_read('${club}',auth.uid(),'${view}',${id},NULL,${missing});`));
+  for (const user of [1, 2]) {
+    for (const [view, id] of [["list"], ["more", "'0'"], ["accepting"], ["snapshot", `'${cup}'`]]) {
+      const page = read(user, view, id);
+      assert.equal(page.paused, false);
+      if (view === "snapshot") {
+        assert.deepEqual(page.publishedPredictions, []);
+        assert.equal(page.eventId, cup);
+      } else assert.ok(page.events.some(e => e.id === cup));
+    }
+    assert.ok(!read(user, "accepting", "NULL", true).events.some(e => e.id === cup));
+  }
+  assert.throws(() => read(3, "list"), /ranking scope denied/);
+  assert.throws(() => read(1, "save"), /invalid ranking read/);
+  assert.throws(() => read(1, "list", "'unexpected'"), /invalid ranking read/);
+  assert.throws(() => asUser(sql, 1, `SELECT public.ranking_v1_api_read('${club}',
+    '00000000-0000-0000-0000-000000000002','list',NULL,NULL,false);`), /ranking scope denied/);
   const accepting = (user, onlyMissing) => JSON.parse(asUser(sql, user,
     `SELECT public.ranking_v1_api_accepting('${club}',auth.uid(),NULL,NULL,${onlyMissing});`)).events;
   const more = (user) => JSON.parse(asUser(sql, user,
@@ -124,9 +142,16 @@ async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate 
   assert.throws(() => finalize(restored, revision, picks[1]), /already finalized with different review or result/);
   assert.deepEqual(digest(restored), before);
   assert.deepEqual(digest(sql), before);
-  await t.test("catalog RPCs reject drift and preserve submissions across restore and removal", (t) => {
+  await t.test("catalog and pause RPCs reject drift and retain post-restore predictions across removal", (t) => {
     verifyPagesRestore(sql, {
       restore: () => restoreWithRoles(t, source), verifyGate, digest, verifyAccess: verifyPageAccess,
+      changePrediction(copy) {
+        const changed = { version: 1, candidateIds: ["d", "c", "b", "a"] };
+        const saved = asUser(copy, 2, `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),'${JSON.stringify(changed)}');`);
+        assert.deepEqual(JSON.parse(saved).prediction, changed);
+        const view = asUser(copy, 2, `SELECT public.ranking_v1_api_read('${club}',auth.uid(),'snapshot','${cup}',NULL,false);`);
+        assert.deepEqual(JSON.parse(view).ownPrediction, changed);
+      },
     });
     verifyVisibility(sql);
   });

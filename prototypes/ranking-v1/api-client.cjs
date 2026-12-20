@@ -5,7 +5,7 @@ const { validateConfig, validatePrediction, validateResult } = require("./contra
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REV=/^[0-9a-f]{32}$/;
 function need(condition,message){if(!condition)throw new Error(message);}
-function createRankingApi({client,getScope}){
+function createRankingApi({client,getScope,includeStatus=false}){
   need(client&&typeof client.rpc==="function"&&typeof getScope==="function","ranking API unavailable");
   const capture=()=>{
     const s=getScope();
@@ -19,7 +19,8 @@ function createRankingApi({client,getScope}){
   async function call(name,extra={},event=false,check=()=>{}){
     const s=capture();
     if(event)need(typeof s.eventId==="string"&&s.eventId.length>0&&s.eventId.length<=128,"ranking event required");
-    const args={p_league_id:s.leagueId,p_actor_id:s.actorId,...(event?{p_event_id:s.eventId}:{}),...extra};
+    const args={p_league_id:s.leagueId,p_actor_id:s.actorId,...extra};
+    if(event)args[name==="ranking_v1_api_read"?"p_id":"p_event_id"]=s.eventId;
     assertCurrent(s);
     const {data,error}=await client.rpc(name,args);
     assertCurrent(s);
@@ -27,6 +28,14 @@ function createRankingApi({client,getScope}){
     need(data&&data.actorId===s.actorId&&data.leagueId===s.leagueId&&(!event||data.eventId===s.eventId),"ranking response scope mismatch");
     check(data);
     return data;
+  }
+  function read(view,args,check){
+    const event=view==="snapshot";
+    if(!includeStatus)return call("ranking_v1_api_"+view,args,event,check);
+    return call("ranking_v1_api_read",{
+      p_view:view,p_id:args.p_after??args.p_after_id??null,
+      p_deadline:args.p_after_deadline??null,p_unsubmitted_only:args.p_unsubmitted_only??false
+    },event,check);
   }
   const validInstant=deadline=>typeof deadline==="string"&&/(?:Z|[+-]\d{2}:\d{2})$/i.test(deadline)&&Number.isFinite(Date.parse(deadline));
   const validId=id=>typeof id==="string"&&id.length>0&&id.length<=128;
@@ -82,20 +91,20 @@ function createRankingApi({client,getScope}){
     list:(after=null)=>{
       const first=after===null;
       need(first||validId(after),"invalid catalog cursor");
-      return call(first?"ranking_v1_api_list":"ranking_v1_api_more",first?{}:{p_after:after},false,data=>checkPage(data,after));
+      return read(first?"list":"more",first?{}:{p_after:after},data=>checkPage(data,after));
     },
     accepting:(cursor=null,unsubmittedOnly=false)=>{
       need(typeof unsubmittedOnly==="boolean","invalid accepting filter");
       need(cursor===null||validId(cursor.eventId)&&validInstant(cursor.deadline),"invalid accepting cursor");
       // Preserve PostgreSQL microseconds. Date.toISOString() would round the boundary.
       const args={p_after_id:cursor?.eventId??null,p_after_deadline:cursor?.deadline??null,p_unsubmitted_only:unsubmittedOnly};
-      return call("ranking_v1_api_accepting",args,false,data=>{
+      return read("accepting",args,data=>{
         checkPage(data,args.p_after_id);
         need(data.events.every(e=>e.status==="open"&&validInstant(e.prediction_deadline)
           &&typeof e.submitted==="boolean"&&(!unsubmittedOnly||!e.submitted)),"invalid accepting event");
       });
     },
-    snapshot:()=>call("ranking_v1_api_snapshot",{},true,data=>{
+    snapshot:()=>read("snapshot",{},data=>{
       const config=validateConfig(data.config);
       need(["draft","open","resultWait","finalized"].includes(data.status)&&typeof data.predictionsPublic==="boolean"
         &&typeof data.canSubmit==="boolean"&&typeof data.canManage==="boolean"&&Array.isArray(data.ranking)&&Array.isArray(data.publishedPredictions),"invalid ranking snapshot");

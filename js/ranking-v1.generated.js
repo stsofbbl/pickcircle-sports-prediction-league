@@ -85,7 +85,7 @@ const { validateConfig, validatePrediction, validateResult } = require("./contra
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REV=/^[0-9a-f]{32}$/;
 function need(condition,message){if(!condition)throw new Error(message);}
-function createRankingApi({client,getScope}){
+function createRankingApi({client,getScope,includeStatus=false}){
   need(client&&typeof client.rpc==="function"&&typeof getScope==="function","ranking API unavailable");
   const capture=()=>{
     const s=getScope();
@@ -99,7 +99,8 @@ function createRankingApi({client,getScope}){
   async function call(name,extra={},event=false,check=()=>{}){
     const s=capture();
     if(event)need(typeof s.eventId==="string"&&s.eventId.length>0&&s.eventId.length<=128,"ranking event required");
-    const args={p_league_id:s.leagueId,p_actor_id:s.actorId,...(event?{p_event_id:s.eventId}:{}),...extra};
+    const args={p_league_id:s.leagueId,p_actor_id:s.actorId,...extra};
+    if(event)args[name==="ranking_v1_api_read"?"p_id":"p_event_id"]=s.eventId;
     assertCurrent(s);
     const {data,error}=await client.rpc(name,args);
     assertCurrent(s);
@@ -107,6 +108,14 @@ function createRankingApi({client,getScope}){
     need(data&&data.actorId===s.actorId&&data.leagueId===s.leagueId&&(!event||data.eventId===s.eventId),"ranking response scope mismatch");
     check(data);
     return data;
+  }
+  function read(view,args,check){
+    const event=view==="snapshot";
+    if(!includeStatus)return call("ranking_v1_api_"+view,args,event,check);
+    return call("ranking_v1_api_read",{
+      p_view:view,p_id:args.p_after??args.p_after_id??null,
+      p_deadline:args.p_after_deadline??null,p_unsubmitted_only:args.p_unsubmitted_only??false
+    },event,check);
   }
   const validInstant=deadline=>typeof deadline==="string"&&/(?:Z|[+-]\d{2}:\d{2})$/i.test(deadline)&&Number.isFinite(Date.parse(deadline));
   const validId=id=>typeof id==="string"&&id.length>0&&id.length<=128;
@@ -162,20 +171,20 @@ function createRankingApi({client,getScope}){
     list:(after=null)=>{
       const first=after===null;
       need(first||validId(after),"invalid catalog cursor");
-      return call(first?"ranking_v1_api_list":"ranking_v1_api_more",first?{}:{p_after:after},false,data=>checkPage(data,after));
+      return read(first?"list":"more",first?{}:{p_after:after},data=>checkPage(data,after));
     },
     accepting:(cursor=null,unsubmittedOnly=false)=>{
       need(typeof unsubmittedOnly==="boolean","invalid accepting filter");
       need(cursor===null||validId(cursor.eventId)&&validInstant(cursor.deadline),"invalid accepting cursor");
       // Preserve PostgreSQL microseconds. Date.toISOString() would round the boundary.
       const args={p_after_id:cursor?.eventId??null,p_after_deadline:cursor?.deadline??null,p_unsubmitted_only:unsubmittedOnly};
-      return call("ranking_v1_api_accepting",args,false,data=>{
+      return read("accepting",args,data=>{
         checkPage(data,args.p_after_id);
         need(data.events.every(e=>e.status==="open"&&validInstant(e.prediction_deadline)
           &&typeof e.submitted==="boolean"&&(!unsubmittedOnly||!e.submitted)),"invalid accepting event");
       });
     },
-    snapshot:()=>call("ranking_v1_api_snapshot",{},true,data=>{
+    snapshot:()=>read("snapshot",{},data=>{
       const config=validateConfig(data.config);
       need(["draft","open","resultWait","finalized"].includes(data.status)&&typeof data.predictionsPublic==="boolean"
         &&typeof data.canSubmit==="boolean"&&typeof data.canManage==="boolean"&&Array.isArray(data.ranking)&&Array.isArray(data.publishedPredictions),"invalid ranking snapshot");
@@ -317,7 +326,7 @@ function createRankingController({client}){
   let scope=null,generation=0;
   const initialState=()=>({writeStatus:"unknown",catalog:null,view:null,review:null,busy:null,error:null,notice:null});
   let state=initialState();
-  const api=createRankingApi({client,getScope:()=>scope});
+  const api=createRankingApi({client,getScope:()=>scope,includeStatus:true});
   const reset=()=>{state=initialState();};
   function select(next){
     if(next===null){scope=null;generation++;reset();return;}
@@ -344,15 +353,23 @@ function createRankingController({client}){
       return "unknown";
     }
   }
-  // A missing draft can fail its read during creation recovery. Keep the
-  // independently checked write status for the same-ID retry decision.
   async function withStatus(s,request){
-    const [response,status]=await Promise.allSettled([request,writeStatus()]);
-    need(scope===s,"ranking scope changed");
-    state.writeStatus=status.status==="fulfilled"?status.value:"unknown";
-    if(status.status==="rejected")throw status.reason;
-    if(response.status==="rejected")throw response.reason;
-    return response.value;
+    state.writeStatus="unknown";
+    const data=await request;current(s);
+    state.writeStatus=data.paused===false?"ready":data.paused===true?"paused":"unknown";
+    return data;
+  }
+  // Only a pending creation needs a separate check if the read failed.
+  // A missing draft and revoked membership can both return 42501.
+  async function verifyCreation(s){
+    try{return await read(s);}
+    catch(error){
+      current(s);
+      state.writeStatus="unknown";
+      const status=await writeStatus();current(s);
+      state.writeStatus=status;
+      throw error;
+    }
   }
   async function run(name,operation,{mutation=false,keepReview=false}={}){
     need(scope!==null,"ranking selection required");
@@ -417,6 +434,7 @@ function createRankingController({client}){
       state.catalog=catalogView(data,accepting,state.writeStatus);return state.catalog;
     }),
     refresh:()=>run("refresh",read),
+    verifyCreation:()=>run("verifyCreation",verifyCreation),
     createDraft:async input=>{
       need(!state.view,"select a new creation ID first");
       const draft=copy(input);
@@ -873,7 +891,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     const request=pending;request.checked=false;
     void perform(async version=>{
       try{
-        const v=await controller.refresh();
+        const v=await controller.verifyCreation();
         if(!current(version))return;
         if(!sameDraft(v,request)){message="同じIDの大会内容が異なります。新規作成は停止しています。";return;}
         try{journal.complete(context,request);}catch(_){message="作成済み大会を確認しましたが、復旧情報を消去できません。再取得してください。";return;}

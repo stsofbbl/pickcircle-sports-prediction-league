@@ -11,7 +11,7 @@ function createRankingController({client}){
   let scope=null,generation=0;
   const initialState=()=>({writeStatus:"unknown",catalog:null,view:null,review:null,busy:null,error:null,notice:null});
   let state=initialState();
-  const api=createRankingApi({client,getScope:()=>scope});
+  const api=createRankingApi({client,getScope:()=>scope,includeStatus:true});
   const reset=()=>{state=initialState();};
   function select(next){
     if(next===null){scope=null;generation++;reset();return;}
@@ -38,15 +38,23 @@ function createRankingController({client}){
       return "unknown";
     }
   }
-  // A missing draft can fail its read during creation recovery. Keep the
-  // independently checked write status for the same-ID retry decision.
   async function withStatus(s,request){
-    const [response,status]=await Promise.allSettled([request,writeStatus()]);
-    need(scope===s,"ranking scope changed");
-    state.writeStatus=status.status==="fulfilled"?status.value:"unknown";
-    if(status.status==="rejected")throw status.reason;
-    if(response.status==="rejected")throw response.reason;
-    return response.value;
+    state.writeStatus="unknown";
+    const data=await request;current(s);
+    state.writeStatus=data.paused===false?"ready":data.paused===true?"paused":"unknown";
+    return data;
+  }
+  // Only a pending creation needs a separate check if the read failed.
+  // A missing draft and revoked membership can both return 42501.
+  async function verifyCreation(s){
+    try{return await read(s);}
+    catch(error){
+      current(s);
+      state.writeStatus="unknown";
+      const status=await writeStatus();current(s);
+      state.writeStatus=status;
+      throw error;
+    }
   }
   async function run(name,operation,{mutation=false,keepReview=false}={}){
     need(scope!==null,"ranking selection required");
@@ -111,6 +119,7 @@ function createRankingController({client}){
       state.catalog=catalogView(data,accepting,state.writeStatus);return state.catalog;
     }),
     refresh:()=>run("refresh",read),
+    verifyCreation:()=>run("verifyCreation",verifyCreation),
     createDraft:async input=>{
       need(!state.view,"select a new creation ID first");
       const draft=copy(input);

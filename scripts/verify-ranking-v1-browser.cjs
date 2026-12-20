@@ -30,7 +30,7 @@ const calls=[];
 const controller=RankingFixture.createRankingController({client:{rpc:async(name,args)=>{
  if(name.endsWith("_write_status"))return writeStatus(args);
  calls.push({name,args});
- if(name.endsWith("_snapshot"))return {data:snapshot};
+ if(args.p_view==="snapshot")return {data:{...snapshot,paused:readOnly}};
  if(name.endsWith("_save")){
   if(paused)return {error:pauseError};
   snapshot={...snapshot,ownPrediction:args.p_prediction};
@@ -157,7 +157,7 @@ function fill(kind){
  const wsOptions={client:{rpc:async(name,args)=>{
   if(name.endsWith("_write_status"))return writeStatus(args);
   wsCalls.push({name,args});
-  if(name.endsWith("_list"))return {data:{actorId,leagueId,events:[...(created?[catalogRow(created)]:[]),catalogRow(existing),...catalogExtras],truncated:false}};
+  if(args.p_view==="list")return {data:{actorId,leagueId,paused:readOnly,events:[...(created?[catalogRow(created)]:[]),catalogRow(existing),...catalogExtras],truncated:false}};
   if(name.endsWith("_create_draft")){
    attempt++;
    if(attempt===1){firstArgs=JSON.stringify(args);return {error:{message:"timeout"}};}
@@ -167,8 +167,8 @@ function fill(kind){
     status:"draft",canManage:true,canSubmit:false,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
    return {data:{...created,revision:rev,recovered:true}};
   }
-  if(name.endsWith("_snapshot")&&args.p_event_id==="same-name-event")return {data:{...existing,eventId:args.p_event_id}};
-  if(name.endsWith("_snapshot"))return args.p_event_id===existing.eventId?{data:existing}:created?{data:created}:{error:{code:"42501"}};
+  if(args.p_view==="snapshot"&&args.p_id==="same-name-event")return {data:{...existing,eventId:args.p_id,paused:readOnly}};
+  if(args.p_view==="snapshot")return args.p_id===existing.eventId?{data:{...existing,paused:readOnly}}:created?{data:{...created,paused:readOnly}}:{error:{code:"42501"}};
   throw Error("unexpected workspace RPC "+name);
  }}};
  let ws=RankingFixture.mountRankingWorkspace(root,wsOptions);
@@ -210,7 +210,7 @@ function fill(kind){
  change(search(),"Cup");
  const detachedSearch=search();
  events()[1].click();await until(()=>!!action("save"));
- check(wsCalls.at(-1).args.p_event_id===sameName.eventId&&root.textContent.includes(sameName.eventId)&&root.textContent.includes("野球（baseball）"),"wrong event context");
+ check(wsCalls.at(-1).args.p_id===sameName.eventId&&root.textContent.includes(sameName.eventId)&&root.textContent.includes("野球（baseball）"),"wrong event context");
  action("back-catalog").click();await until(()=>!!filter());
  check(filter().value==="baseball"&&search().value==="Cup"&&events().length===2,"filters lost on back");
  await ws.setContext({actorId,leagueId,canManage:true});
@@ -316,22 +316,22 @@ function fill(kind){
  const eligible=rows.slice(100).map(e=>({...e,prediction_deadline:"2027-01-01T00:00:00.123456+00:00"}));
  const pages=RankingFixture.mountRankingWorkspace(root,{client:{rpc:async(name,args)=>{
    if(name.endsWith("_write_status"))return writeStatus(args);
-   const base={actorId:args.p_actor_id,leagueId:args.p_league_id};
-   if(name.endsWith("_snapshot"))return {data:{...existing,eventId:args.p_event_id,name:"Selected cup"}};
+   const base={actorId:args.p_actor_id,leagueId:args.p_league_id,paused:readOnly};
+   if(args.p_view==="snapshot")return {data:{...existing,eventId:args.p_id,paused:readOnly,name:"Selected cup"}};
    if(base.leagueId===otherClub)return {data:{...base,events:[],truncated:false}};
-   if(name.endsWith("_accepting")){
+   if(args.p_view==="accepting"){
      acceptingCalls++;
-     const first=args.p_after_id===null;
+     const first=args.p_id===null;
      const mine=eligible.map(e=>({...e,submitted:base.actorId===actorId&&submitted.has(e.id)}));
      const visible=expired?[]:mine.filter(e=>!args.p_unsubmitted_only||!e.submitted);
-     check(first?args.p_after_deadline===null:
-       args.p_after_id===visible[99].id&&args.p_after_deadline===visible[99].prediction_deadline,"wrong accepting boundary");
+     check(first?args.p_deadline===null:
+       args.p_id===visible[99].id&&args.p_deadline===visible[99].prediction_deadline,"wrong accepting boundary");
      if(delayPage)await new Promise(resolve=>finishPage=resolve);
      return {data:{...base,events:first?visible.slice(0,100):visible.slice(100),truncated:first&&visible.length>100}};
    }
-   const more=name.endsWith("_more");
-   check(more||name.endsWith("_list"),"unexpected catalog call");
-   const start=more?rows.findIndex(e=>e.id===args.p_after)+1:0;
+   const more=args.p_view==="more";
+   check(more||args.p_view==="list","unexpected catalog call");
+   const start=more?rows.findIndex(e=>e.id===args.p_id)+1:0;
    check(!more||start>0,"missing page cursor");
    if(more&&denyPage)return {error:{code:"42501"}};
    if(more&&delayPage)await new Promise(resolve=>finishPage=resolve);
