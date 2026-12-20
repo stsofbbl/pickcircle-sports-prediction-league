@@ -129,6 +129,12 @@ function fill(kind,ids=pick.candidateIds){
  readOnly=true;await panel.refresh();
  check(!action("save")&&!root.textContent.includes("予想受付中")&&root.textContent.includes("あなたの予想")&&root.textContent.includes("締切は変わりません"),"paused prediction missing or editable");
  check(root.scrollWidth<=root.clientWidth&&action("refresh").getBoundingClientRect().height>=44,"read-only detail overflows");
+ root.style.fontSize="32px";
+ for(const width of [320,360,390,414]){
+  root.style.width=width+"px";
+  check(root.clientWidth===width&&root.scrollWidth<=width,"large Japanese sport label overflows at "+width);
+ }
+ root.style.width="";root.style.fontSize="";
  readOnly=false;await panel.refresh();
  const changedOrder=["b","a","c","d"];
  paused=true;

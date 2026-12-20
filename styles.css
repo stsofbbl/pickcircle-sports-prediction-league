@@ -4431,6 +4431,8 @@ body[data-theme="day"] .nav-badge {
 /* Isolated ranking-v1 UI; the existing release flag remains disabled. */
 #rankingV1Root,
 .ranking-v1-fixture {
+  /* Reserve the full width of Japanese punctuation when wrapping sport labels. */
+  text-spacing-trim: space-all;
   min-width: 0;
   overflow-wrap: anywhere;
 }
