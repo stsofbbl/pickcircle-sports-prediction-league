@@ -32,21 +32,27 @@ INSERT INTO ranking_v1_private.write_gate(singleton,paused) VALUES (true,false);
 CREATE FUNCTION ranking_v1_private.comparison_intact() RETURNS boolean
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $f$
   WITH expected(signature, names, result, private_fn, digest) AS (VALUES
+    ('public.ranking_v1_api_pick_revision(uuid,text,uuid)', ARRAY['p_league_id','p_event_id','p_actor_id'], 'uuid', false,
+     'fc78a7c1621601a98286266681d9f9b6796afe3e483125b2891a63537356061d'),
     ('ranking_v1_private.compare_prediction(jsonb)', ARRAY['p_actual'], 'void', true,
-     '278808ccbceedff79dc130f6bc4ec73bd8b858099c7bd17aab0fbf5faf34b78d'),
+     'cb01c6e5bcdb7b26c98152f42a5f20e13aea21d40f6ae233ca32e6a238382c4f'),
     ('ranking_v1_private.route_prediction()', NULL::text[], 'trigger', true,
      '77c9a9af32467e506a7509584a7899eb4754d09b9cd9b8fe8541c61c42cc3819'),
-    ('public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb)',
-     ARRAY['p_league_id','p_event_id','p_actor_id','p_prediction','p_expected'], 'jsonb', false,
-     '37595c90da2bab04d70938f93f44d5a49545be7444ecba80e78de8e83033072d'),
-    ('public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb)',
-     ARRAY['p_league_id','p_event_id','p_actor_id','p_expected'], 'boolean', false,
-     '23a8d23250b128765d4ff624180805bf978ba19a9718da27d15a7e87a83df741')
+    ('public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb,uuid)',
+     ARRAY['p_league_id','p_event_id','p_actor_id','p_prediction','p_expected','p_pick_revision'], 'jsonb', false,
+     'd4b17d217d86be82f9187f58a02466530b2cb423d0feb6f52eeac003f376ddc4'),
+    ('public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb,uuid)',
+     ARRAY['p_league_id','p_event_id','p_actor_id','p_expected','p_pick_revision'], 'boolean', false,
+     '47b2fb902ba7059c24ccc15c5b1c08b8e8ec38f43c07483f98e80593bdcb0355')
   )
-  SELECT count(*)=4 AND
-    (SELECT count(*) FROM pg_proc f WHERE
-      (f.pronamespace='public'::regnamespace AND f.proname IN ('ranking_v1_api_checked_save','ranking_v1_api_checked_withdraw'))
-      OR (f.pronamespace='ranking_v1_private'::regnamespace AND f.proname IN ('route_prediction','compare_prediction')))=4
+  SELECT count(*)=5 AND
+    EXISTS (SELECT FROM pg_class WHERE oid=to_regclass('ranking_v1_private.pick_revisions')
+      AND relowner='postgres'::regrole AND relrowsecurity AND relkind='r'
+      AND NOT has_table_privilege('authenticated',oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER')
+      AND NOT has_table_privilege('anon',oid,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE,REFERENCES,TRIGGER'))
+    AND (SELECT count(*) FROM pg_proc f WHERE
+      (f.pronamespace='public'::regnamespace AND f.proname IN ('ranking_v1_api_checked_save','ranking_v1_api_checked_withdraw','ranking_v1_api_pick_revision'))
+      OR (f.pronamespace='ranking_v1_private'::regnamespace AND f.proname IN ('route_prediction','compare_prediction')))=5
     AND (SELECT count(*)=1 AND bool_and(t.tgrelid='public.predictions'::regclass
       AND NOT t.tgisinternal AND t.tgname='ranking_v1_require_comparison'
       AND t.tgenabled='O' AND t.tgtype=31 AND t.tgqual IS NULL AND t.tgnargs=0 AND t.tgattr=''::int2vector)
@@ -54,11 +60,11 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $f$
     AND (SELECT count(*) FROM pg_class WHERE oid IN ('public.events'::regclass,'public.predictions'::regclass)
       AND relrowsecurity)=2
   FROM expected e JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
-  WHERE p.proowner='postgres'::regrole AND p.prosecdef=(e.result='trigger') AND p.prokind='f'
+  WHERE p.proowner='postgres'::regrole AND p.prosecdef=(e.result IN ('trigger','uuid')) AND p.prokind='f'
     AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
-    AND NOT p.proisstrict AND NOT p.proretset AND p.provolatile='v' AND p.pronargdefaults=0
+    AND NOT p.proisstrict AND NOT p.proretset AND p.provolatile=CASE WHEN e.result='uuid' THEN 's'::"char" ELSE 'v'::"char" END AND p.pronargdefaults=0
     AND p.proargnames IS NOT DISTINCT FROM e.names AND p.prorettype=e.result::regtype
-    AND p.proconfig=CASE WHEN e.private_fn THEN ARRAY['search_path=""']
+    AND p.proconfig=CASE WHEN e.private_fn OR e.result='uuid' THEN ARRAY['search_path=""']
       ELSE ARRAY['search_path=""','yoso.prediction_comparison='] END
     AND encode(sha256(convert_to(p.prosrc,'UTF8')),'hex')=e.digest
     AND NOT has_function_privilege('anon',p.oid,'EXECUTE')
@@ -74,7 +80,7 @@ REVOKE ALL ON FUNCTION ranking_v1_private.comparison_intact() FROM PUBLIC,anon,a
 DO $$ BEGIN
   IF current_database()='yoso_ranking_v1_test' OR EXISTS (
     SELECT FROM pg_proc WHERE (pronamespace='public'::regnamespace
-      AND proname IN ('ranking_v1_api_checked_save','ranking_v1_api_checked_withdraw'))
+      AND proname IN ('ranking_v1_api_checked_save','ranking_v1_api_checked_withdraw','ranking_v1_api_pick_revision'))
       OR (pronamespace='ranking_v1_private'::regnamespace AND proname IN ('route_prediction','compare_prediction'))
   ) THEN
     IF ranking_v1_private.comparison_intact() IS NOT TRUE THEN

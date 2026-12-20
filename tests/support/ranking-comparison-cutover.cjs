@@ -17,16 +17,19 @@ function verifyComparisonDrift(run, { actor, status, oldSaveSql, toggle }) {
     "ALTER TABLE public.predictions DISABLE TRIGGER ranking_v1_require_comparison;",
     "DROP TRIGGER ranking_v1_require_comparison ON public.predictions;",
     "ALTER TABLE public.predictions DISABLE ROW LEVEL SECURITY;",
-    "DROP FUNCTION public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb);",
-    "DROP FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb);",
-    "ALTER FUNCTION public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb) SECURITY DEFINER;",
-    "ALTER FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb) RESET ALL;",
+    "ALTER FUNCTION public.ranking_v1_api_pick_revision(uuid,text,uuid) VOLATILE;",
+    "GRANT SELECT ON ranking_v1_private.pick_revisions TO authenticated;",
+    "ALTER TABLE ranking_v1_private.pick_revisions DISABLE ROW LEVEL SECURITY;",
+    "DROP FUNCTION public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb,uuid);",
+    "DROP FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb,uuid);",
+    "ALTER FUNCTION public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb,uuid) SECURITY DEFINER;",
+    "ALTER FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb,uuid) RESET ALL;",
     "GRANT EXECUTE ON FUNCTION ranking_v1_private.route_prediction() TO authenticated;",
     "GRANT EXECUTE ON FUNCTION ranking_v1_private.compare_prediction(jsonb) TO authenticated;",
     "ALTER FUNCTION ranking_v1_private.compare_prediction(jsonb) SECURITY DEFINER;",
     "DROP FUNCTION ranking_v1_private.compare_prediction(jsonb);",
-    "GRANT EXECUTE ON FUNCTION public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb) TO anon;",
-    "REVOKE EXECUTE ON FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb) FROM authenticated;",
+    "GRANT EXECUTE ON FUNCTION public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb,uuid) TO anon;",
+    "REVOKE EXECUTE ON FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb,uuid) FROM authenticated;",
     "CREATE FUNCTION public.ranking_v1_api_checked_save() RETURNS boolean LANGUAGE sql AS 'SELECT false';",
     brokenComparison,
   ];
@@ -117,7 +120,8 @@ async function verifyPausedRestore(copy, restore, { actor, club, cup, save, togg
   original, changed, history, verifyPrivacy }) {
   const run = copy.sql;
   const checked = (order, expected) => actor(2) + `SELECT public.ranking_v1_api_checked_save(
-    '${club}','${cup}',auth.uid(),'${JSON.stringify(order)}','${JSON.stringify(expected)}')
+    '${club}','${cup}',auth.uid(),'${JSON.stringify(order)}','${JSON.stringify(expected)}',
+    public.ranking_v1_api_pick_revision('${club}','${cup}',auth.uid()))
     ->'prediction'='${JSON.stringify(order)}'::jsonb;`;
   await holding(copy, save, () => {
     assert.throws(() => installComparison(run), /could not obtain lock/);
@@ -137,8 +141,12 @@ async function verifyPausedRestore(copy, restore, { actor, club, cup, save, togg
   assert.deepEqual(snapshot(run).ownPrediction, original);
   run(toggle(true));
   const latest = history(run);
+  const ownRevision = sql => sql(actor(2) +
+    `SELECT public.ranking_v1_api_pick_revision('${club}','${cup}',auth.uid()); COMMIT;`);
+  const latestRevision = ownRevision(run);
   const restored = restore(copy).sql;
   assert.equal(history(restored), latest);
+  assert.equal(ownRevision(restored), latestRevision);
   assert.equal(paused(restored), true);
   assert.throws(() => restored(checked(changed, original)), /ranking writes paused/);
   // Disconnect after the last DROP, then retry the removal to completion.
@@ -150,6 +158,7 @@ async function verifyPausedRestore(copy, restore, { actor, club, cup, save, togg
   assert.throws(() => restored(save), /ranking writes paused/);
   assert.equal(history(restored), latest);
   installComparison(restored);
+  assert.notEqual(ownRevision(restored), latestRevision);
   restored(toggle(false));
   assert.throws(() => restored(save), /ranking prediction comparison required/);
   assert.equal(restored(checked(changed, original) + "COMMIT;"), "t");

@@ -91,7 +91,7 @@ function snapshotView(s,writeStatus="ready"){
   }else need(s.result===null&&s.ranking.length===0,"unconfirmed result");
   return {...event,statusLabel:s.status==="open"&&s.predictionsPublic?"締切・結果待ち":statusLabel(s.status,writeStatus),config,
     candidates:config.candidates.map(c=>({id:c.id,label:c.label,multiplier:c.multiplierTenths/10})),
-    ownPrediction:own,ownPicks:own?displayOrder(own):[],publishedPredictions:published,
+    ownPrediction:own,pickRevision:s.pickRevision,ownPicks:own?displayOrder(own):[],publishedPredictions:published,
     predictionsPublic:s.predictionsPublic,result,ranking,
     actions:{save:writable&&s.canSubmit,edit:writable&&s.canManage&&s.status==="draft",open:writable&&s.canManage&&s.status==="draft",
       close:writable&&s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:writable&&s.canManage&&s.status==="resultWait"&&published.length>0}};

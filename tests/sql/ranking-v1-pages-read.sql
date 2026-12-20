@@ -15,6 +15,11 @@ BEGIN
         content:=public.ranking_v1_api_more(p_league_id,p_actor_id,p_id);
       WHEN p_view='snapshot' AND p_id IS NOT NULL THEN
         content:=public.ranking_v1_api_snapshot(p_league_id,p_id,p_actor_id);
+        -- Membership-only restore fixtures also run before the comparison layer.
+        IF to_regprocedure('public.ranking_v1_api_pick_revision(uuid,text,uuid)') IS NOT NULL THEN
+          content:=content || jsonb_build_object('pickRevision',
+            public.ranking_v1_api_pick_revision(p_league_id,p_id,p_actor_id));
+        END IF;
       ELSE RAISE EXCEPTION 'invalid ranking read' USING ERRCODE='22023';
     END CASE;
   ELSE RAISE EXCEPTION 'invalid ranking read' USING ERRCODE='22023';

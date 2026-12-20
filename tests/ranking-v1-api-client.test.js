@@ -4,6 +4,7 @@ const {createRankingApi}=require("../prototypes/ranking-v1/api-client.cjs");
 const actorId="00000000-0000-0000-0000-000000000001",leagueId="00000000-0000-0000-0000-000000000010",eventId="event";
 const config={version:1,candidates:["a","b","c","d"].map(id=>({id,label:id,multiplierTenths:10}))};
 const prediction={version:1,candidateIds:["a","b","c","d"]};
+const pickRevision="12345678-aaaa-4000-8000-123456789abc";
 const revision="a".repeat(32);
 function harness(){
   let scope={actorId,leagueId,eventId,generation:1};
@@ -13,13 +14,13 @@ function harness(){
   return {api,calls,change:patch=>{scope={...scope,...patch};},respond:fn=>{handler=fn;}};
 }
 test("save sends explicit expected identity and validated prediction only",async()=>{
-  const h=harness();await h.api.save(prediction,config);
-  assert.deepEqual(h.calls,[{name:"ranking_v1_api_checked_save",args:{p_league_id:leagueId,p_actor_id:actorId,p_event_id:eventId,p_prediction:prediction,p_expected:null}}]);
-  assert.throws(()=>h.api.save({...prediction,score:100},config));assert.equal(h.calls.length,1);
+  const h=harness();await h.api.save(prediction,config,null,pickRevision);
+  assert.deepEqual(h.calls,[{name:"ranking_v1_api_checked_save",args:{p_league_id:leagueId,p_actor_id:actorId,p_event_id:eventId,p_prediction:prediction,p_expected:null,p_pick_revision:pickRevision}}]);
+  assert.throws(()=>h.api.save({...prediction,score:100},config,null,pickRevision));assert.equal(h.calls.length,1);
 });
 test("stale response discarded even when event switches away and back",async()=>{
   const h=harness();let resolve;h.respond(()=>new Promise(r=>resolve=r));
-  const pending=h.api.save(prediction,config);
+  const pending=h.api.save(prediction,config,null,pickRevision);
   h.change({eventId:"other",generation:2});h.change({eventId,generation:3});
   resolve({data:{actorId,leagueId,eventId,prediction},error:null});
   await assert.rejects(pending,/scope changed/);
@@ -27,15 +28,15 @@ test("stale response discarded even when event switches away and back",async()=>
 test("mismatched actor, club, event or saved value never reports success",async()=>{
   for(const data of [{actorId:"wrong"},{leagueId:"wrong"},{eventId:"wrong"},{prediction:{version:1,candidateIds:["b","a","c","d"]}}]){
     const h=harness();h.respond(async()=>({data:{actorId,leagueId,eventId,prediction,...data},error:null}));
-    await assert.rejects(h.api.save(prediction,config));
+    await assert.rejects(h.api.save(prediction,config,null,pickRevision));
   }
 });
 test("server errors propagate without retry or local fallback",async()=>{
   const h=harness();h.respond(async()=>({error:{code:"42501",message:"denied"}}));
-  await assert.rejects(h.api.save(prediction,config),e=>e.code==="42501");assert.equal(h.calls.length,1);
+  await assert.rejects(h.api.save(prediction,config,null,pickRevision),e=>e.code==="42501");assert.equal(h.calls.length,1);
 });
 test("snapshot rejects early publication and malformed final response",async()=>{
-  const h=harness();const base={actorId,leagueId,eventId,config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:prediction,publishedPredictions:[],ranking:[],result:null};
+  const h=harness();const base={pickRevision,actorId,leagueId,eventId,config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:prediction,publishedPredictions:[],ranking:[],result:null};
   h.respond(async()=>({data:base}));assert.deepEqual(await h.api.snapshot(),base);
   h.respond(async()=>({data:{...base,publishedPredictions:[{}]}}));await assert.rejects(h.api.snapshot(),/publication/);
   h.respond(async()=>({data:{...base,status:"finalized"}}));await assert.rejects(h.api.snapshot());
@@ -158,10 +159,22 @@ test("write status is club and account scoped, boolean only, with no event paylo
 test("checked save validates the baseline and never falls back to unconditional upsert",async()=>{
   const h=harness();
   const prior={version:1,candidateIds:["b","a","d","c"]};
-  assert.throws(()=>h.api.save(prediction,config,{...prior,score:1}));
+  assert.throws(()=>h.api.save(prediction,config,{...prior,score:1},pickRevision));
   h.respond(()=>({error:{code:"PGRST202",message:"missing candidate RPC"}}));
-  await assert.rejects(h.api.save(prediction,config,prior),e=>e.code==="PGRST202");
+  await assert.rejects(h.api.save(prediction,config,prior,pickRevision),e=>e.code==="PGRST202");
   assert.equal(h.calls.length,1);
   assert.equal(h.calls[0].name,"ranking_v1_api_checked_save");
   assert.deepEqual(h.calls[0].args.p_expected,prior);
+});
+
+test("missing snapshot or write revision never permits a blind save",async()=>{
+  const h=harness();
+  for(const revision of [null,undefined,"invalid"]){
+    assert.throws(()=>h.api.save(prediction,config,null,revision),/pick revision/);
+  }
+  assert.equal(h.calls.length,0);
+  h.respond(async()=>({data:{actorId,leagueId,eventId,config,status:"open",canSubmit:true,
+    canManage:false,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],ranking:[],result:null}}));
+  await assert.rejects(h.api.snapshot(),/pick revision/);
+  assert.equal(h.calls.length,1);
 });

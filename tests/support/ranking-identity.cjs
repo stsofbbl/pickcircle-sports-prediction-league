@@ -22,7 +22,7 @@ const effectiveCatalog = catalog
   .replace("unnest(n.nspacl)", `unnest(CASE WHEN n.nspname IN ('ranking_v1_private','yoso_admin_finalize_private')
     THEN coalesce(n.nspacl,acldefault('n',n.nspowner)) ELSE n.nspacl END)`)
   .replace(/(SELECT 'app_relations',[^;]*?)unnest\(c\.relacl\)/, `$1unnest(CASE WHEN (c.nspname,c.relname) IN (
-      ('ranking_v1_private','write_gate'),
+      ('ranking_v1_private','write_gate'), ('ranking_v1_private','pick_revisions'),
       ('ranking_v1_private','finalize_permits'), ('ranking_v1_private','finalize_receipts'),
       ('ranking_v1_private','management_permits'), ('ranking_v1_private','prediction_players'),
       ('yoso_admin_finalize_private','draft_open_permits'))

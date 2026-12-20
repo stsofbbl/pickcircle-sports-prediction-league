@@ -333,7 +333,7 @@ async function browser(){
   sql(fixture+read("tests/sql/ranking-hold-switch.sql"));
   await checkPause("SELECT ranking_v1_private.set_hold(true);","SELECT ranking_v1_private.set_hold(false);");
   console.log("PASS: authenticated single-row pause and resume, no automatic save");
-  const withdrawal="public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb)";
+  const withdrawal="public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb,uuid)";
   await checkPause("REVOKE EXECUTE ON FUNCTION "+withdrawal+" FROM authenticated;",
     "GRANT EXECUTE ON FUNCTION "+withdrawal+" TO authenticated;");
   console.log("PASS: missing comparison permission stopped stale form, read-only refresh, no replay on repair");
@@ -364,6 +364,14 @@ async function browser(){
   await m.call("verifyOrder","送信した予想と異なります",other);
   assert.equal(saveCalls,beforeLoss+5);
   console.log("PASS: lost save responses and same member in two profiles, server order verified without replay");
+  // The other profile restores exactly the order still displayed by m.
+  await second.call("save",ids);
+  await second.call("save",other);
+  const beforeConflict=saveCalls;
+  await m.call("conflictSave",ids);
+  await m.call("verifyOrder","取得時の提出内容と同じです",other);
+  assert.equal(saveCalls,beforeConflict+1);
+  console.log("PASS: stale edit after A-B-A rejected in separate Chrome profiles without replay");
   await m.call("verifyStatus",name,"提出済み");
   console.log("PASS: member catalog refreshed after own save, independent of owner submission");
   const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner")&&!privateText.includes("暫定"));

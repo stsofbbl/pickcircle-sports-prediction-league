@@ -132,7 +132,7 @@ async function main(){
   assert.ok((await m.api.list()).events.some(e=>e.id===event));
   assert.equal((await m.api.snapshot()).canSubmit,false);
   assert.ok(!(await m.api.accepting()).events.some(e=>e.id===event));
-  await assert.rejects(m.api.save(first,config),denied);
+  await assert.rejects(m.api.save(first,config,null,(await m.api.snapshot()).pickRevision),denied);
   await assert.rejects(x.api.snapshot(),denied);
   const reviewed=await a.api.draftReview();
   const changed={...input,name:"HTTP ranking edited"};
@@ -154,13 +154,15 @@ async function main(){
   assert.equal((await a.api.open(edited.revision)).recovered,true);
   await assert.rejects(a.api.close(),denied);
   assert.ok((await m.api.accepting()).events.some(e=>e.id===event));
-  await a.api.save(first,config);
+  await a.api.save(first,config,null,(await a.api.snapshot()).pickRevision);
   const mine=async api=>(await api.accepting()).events.find(e=>e.id===event);
   assert.equal((await mine(a.api)).submitted,true);
   assert.equal((await mine(m.api)).submitted,false);
   assert.ok(!(await a.api.accepting(null,true)).events.some(e=>e.id===event));
   assert.ok((await m.api.accepting(null,true)).events.some(e=>e.id===event));
-  await Promise.all([a.api.save(first,config,first),m.api.save(second,config)]);
+  const [adminPick,memberPick]=await Promise.all([a.api.snapshot(),m.api.snapshot()]);
+  await Promise.all([a.api.save(first,config,first,adminPick.pickRevision),
+    m.api.save(second,config,null,memberPick.pickRevision)]);
   assert.equal((await mine(m.api)).submitted,true);
   await assert.rejects(x.api.accepting(null,true),denied);
   console.log("PASS: own submission flag and unsubmitted results isolated between two accounts");
@@ -186,7 +188,7 @@ async function main(){
   await assert.rejects(m.api.review(),denied);
   const raw=await member.client.rpc("ranking_v1_api_save",{p_league_id:club,p_event_id:event,p_actor_id:owner.uid,p_prediction:first});
   assert.equal(raw.error?.code,"42501");
-  const wrongActor=await member.client.rpc("ranking_v1_api_checked_save",{p_league_id:club,p_event_id:event,p_actor_id:owner.uid,p_prediction:first,p_expected:second});
+  const wrongActor=await member.client.rpc("ranking_v1_api_checked_save",{p_league_id:club,p_event_id:event,p_actor_id:owner.uid,p_prediction:first,p_expected:second,p_pick_revision:before.pickRevision});
   assert.equal(wrongActor.error?.code,"42501");
   const target={p_league_id:club,p_event_id:event,p_actor_id:member.uid};
   for(const attempt of [
@@ -198,14 +200,19 @@ async function main(){
     assert.equal(response.status,409);
     assert.equal(response.error?.message,"ranking prediction comparison required");
   }
-  const withdraw=p_expected=>member.client.rpc("ranking_v1_api_checked_withdraw",{...target,p_expected});
+  const withdraw=p_expected=>member.client.rpc("ranking_v1_api_checked_withdraw",{...target,p_expected,p_pick_revision:before.pickRevision});
+  const unversioned=await member.client.rpc("ranking_v1_api_checked_save",{...target,p_expected:second,p_prediction:first});
+  assert.equal(unversioned.error?.code,"PGRST202");
+  const priorRevision=privateView.pickRevision;
+  assert.notEqual(before.pickRevision,priorRevision);
+  await assert.rejects(m.api.save(first,config,second,priorRevision),e=>e.code==="PT409");
   assert.equal((await withdraw(first)).error?.message,"ranking prediction changed");
   assert.deepEqual(plain((await m.api.snapshot()).ownPrediction),second);
   assert.equal(ok(await withdraw(second)),true);
   assert.equal((await m.api.snapshot()).ownPrediction,null);
   const insert=await member.client.from("predictions").insert({event_id:event,user_id:member.uid,payload:first});
   assert.equal(insert.error?.message,"ranking prediction comparison required");
-  await m.api.save(second,config);
+  await m.api.save(second,config,null,(await m.api.snapshot()).pickRevision);
   console.log("PASS: old save and unchecked insert/update/delete refused, stale withdrawal refused, current withdrawal and resubmit succeeded");
   const refreshed=ok(await member.client.auth.refreshSession());
   assert.equal(refreshed.user.id,member.uid);
@@ -223,7 +230,7 @@ async function main(){
   const wait=Math.max(0,Date.parse(input.deadline)-Date.now()+500);
   assert.ok(wait<=40500);await new Promise(resolve=>setTimeout(resolve,wait));
   assert.equal((await m2.api.snapshot()).predictionsPublic,true);
-  await assert.rejects(m2.api.save(first,config,second),denied);
+  await assert.rejects(m2.api.save(first,config,second,before.pickRevision),denied);
   assert.ok(!(await m2.api.accepting()).events.some(e=>e.id===event));
   console.log("PASS: accepting catalog excludes drafts and expired events before manual close");
   assert.equal((await a.api.close()).status,"resultWait");

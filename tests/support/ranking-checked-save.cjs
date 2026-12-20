@@ -3,8 +3,8 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { holding } = require("./ranking-hold-switch.cjs");
-const withdrawal = "public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb)";
-const signature = "public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb)";
+const withdrawal = "public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb,uuid)";
+const signature = "public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb,uuid)";
 
 const setupSql = fs.readFileSync(path.join(__dirname, "../sql/ranking-v1-checked-save.sql"), "utf8");
 function installComparison(sql) {
@@ -20,6 +20,8 @@ const removalSql = `
     DROP TRIGGER ranking_v1_require_comparison ON public.predictions;
     DROP FUNCTION ranking_v1_private.route_prediction();
     DROP FUNCTION ranking_v1_private.compare_prediction(jsonb);
+    DROP FUNCTION public.ranking_v1_api_pick_revision(uuid,text,uuid);
+    DROP TABLE ranking_v1_private.pick_revisions;
     DROP FUNCTION ${withdrawal};
     DROP FUNCTION ${signature};`;
 function removeComparison(sql) {
@@ -48,10 +50,11 @@ async function verifyCheckedSave(copy, { actor, club, cup, verifyGate, removeGat
   const value = pick => pick === null ? "NULL" : `'${JSON.stringify(pick)}'::jsonb`;
   const view = () => JSON.parse(sql(actor(2) +
     `SELECT public.ranking_v1_api_snapshot('${club}','${cup}',auth.uid())->'ownPrediction'; COMMIT;`));
-  const save = (pick, expected, id = cup) => `SELECT public.ranking_v1_api_checked_save(
-    '${club}','${id}',auth.uid(),${value(pick)},${value(expected)})->'prediction'=${value(pick)};`;
-  const withdraw = expected => `SELECT public.ranking_v1_api_checked_withdraw(
-    '${club}','${cup}',auth.uid(),${value(expected)});`;
+  const revision = `public.ranking_v1_api_pick_revision('${club}','${cup}',auth.uid())`;
+  const save = (pick, expected, id = cup, token = revision) => `SELECT public.ranking_v1_api_checked_save(
+    '${club}','${id}',auth.uid(),${value(pick)},${value(expected)},${token})->'prediction'=${value(pick)};`;
+  const withdraw = (expected, token = revision) => `SELECT public.ranking_v1_api_checked_withdraw(
+    '${club}','${cup}',auth.uid(),${value(expected)},${token});`;
   const deletePrediction = expected => assert.equal(sql(actor(2) + withdraw(expected) + "COMMIT;"), "t");
   const original = view();
   const first = { version: 1, candidateIds: ["c", "b", "d", "a"] };
@@ -81,6 +84,46 @@ async function verifyCheckedSave(copy, { actor, club, cup, verifyGate, removeGat
   for (const statement of unchecked) {
     assert.throws(() => sql(actor(2) + statement + "ROLLBACK;"), /ranking prediction comparison required/);
   }
+  assert.deepEqual(view(), original);
+
+  // Capture a prior revision as an actual old tab would. Re-reading it at
+  // submit time would miss intervening changes that restore the same order.
+  const capture = user => sql(actor(user) + `SELECT quote_literal(${revision}); COMMIT;`);
+  const priorMembership = capture(2);
+  const member = "00000000-0000-0000-0000-000000000002";
+  sql(actor(1) + `SELECT public.remove_club_member('${club}','${member}'); COMMIT;`);
+  assert.throws(() => capture(2), /ranking scope denied/);
+  assert.throws(() => sql(actor(2) + save(first, original, cup, priorMembership)), /ranking scope denied/);
+  // Model the membership update from review_club_join_request in this copy.
+  sql(`UPDATE public.league_members SET membership_status='active',role='member',joined_at=now()
+    WHERE league_id='${club}' AND user_id='${member}';`);
+  const initial = capture(2);
+  assert.notEqual(initial, priorMembership);
+  assert.throws(() => capture(3), /ranking scope denied/);
+  assert.throws(() => sql(actor(2) + "SELECT * FROM ranking_v1_private.pick_revisions;"), /permission denied/);
+  const rejected = statement => {
+    const before = capture(2);
+    assert.throws(() => sql(actor(2) + statement + "COMMIT;"), /ranking prediction changed/);
+    assert.equal(capture(2), before);
+  };
+  rejected(save(first, original, cup, priorMembership));
+  rejected(withdraw(original, priorMembership));
+  rejected(save(first, original, cup, capture(1)));
+  rejected(save(first, original, cup, "NULL"));
+  const commit = (next, prior) => assert.equal(sql(actor(2) + save(next, prior) + "COMMIT;"), "t");
+  commit(first, original);
+  commit(original, first);
+  rejected(save(second, original, cup, initial));
+  rejected(withdraw(original, initial));
+  const same = capture(2);
+  deletePrediction(original);
+  const empty = capture(2);
+  commit(original, null);
+  rejected(withdraw(original, same));
+  deletePrediction(original);
+  rejected(save(first, null, cup, empty));
+  assert.equal(view(), null);
+  commit(original, null);
   assert.deepEqual(view(), original);
 
   async function race(expected, disconnect) {
@@ -117,6 +160,12 @@ async function verifyCheckedSave(copy, { actor, club, cup, verifyGate, removeGat
   await race(null, false);
   deletePrediction(first);
   await race(null, true);
+  const deleted = actor(2, `DELETE FROM auth.users WHERE id='${member}';`);
+  assert.throws(() => sql(deleted + `SELECT ${revision};`), /ranking scope denied/);
+  assert.throws(() => sql(deleted + withdraw(second, capture(2))), /ranking scope denied/);
+  assert.equal(sql(`BEGIN; DELETE FROM auth.users WHERE id='${member}';
+    SELECT payload=${value(second)} FROM public.predictions
+    WHERE event_id='${cup}' AND user_id='${member}'; ROLLBACK;`), "t");
   sql(removeGateSql);
   removeComparison(sql);
   assert.ok(sql(actor(2) + oldSave + "ROLLBACK;"));

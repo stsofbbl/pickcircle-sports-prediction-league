@@ -9,7 +9,7 @@ WITH expected(api, args, names, defaults, body_sha256) AS (VALUES
     '04513f0e0c0077d6b23f413693d3876bdbddc59652aebd6cb321d245c8a807b7'),
   ('read', 'uuid,uuid,text,text,timestamptz,boolean',
     ARRAY['p_league_id','p_actor_id','p_view','p_id','p_deadline','p_unsubmitted_only'], NULL,
-    '6220845d48b3d00bda3cd60f7ead94824172df97fc970f427f6d8c8a1b28b3af'),
+    '020c8de3bd507d2b5df63c1e4d109105966626b177a89cd6185354e2270c97a3'),
   ('write_status', 'uuid,uuid', ARRAY['p_league_id','p_actor_id'], NULL,
     '205e1bef9847ac42011608c5fa7da105e9fb2ad8f2ce07c9a530e7517e731bbe')
 ), inspected AS (

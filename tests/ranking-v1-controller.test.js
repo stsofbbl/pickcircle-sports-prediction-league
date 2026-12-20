@@ -6,7 +6,7 @@ const actorId="00000000-0000-0000-0000-000000000001",leagueId="00000000-0000-000
 const playerId="00000000-0000-0000-0000-000000000011";
 const config={version:1,candidates:["a","b","c","d"].map(id=>({id,label:id,multiplierTenths:10}))};
 const pick={version:1,candidateIds:["a","b","c","d"]},other={version:1,candidateIds:["b","a","c","d"]};
-const base={actorId,leagueId,eventId,name:"Cup",sportType:"baseball",deadline:"2027-01-01T00:00:00Z",config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
+const base={pickRevision:playerId,actorId,leagueId,eventId,name:"Cup",sportType:"baseball",deadline:"2027-01-01T00:00:00Z",config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
 const rev="a".repeat(32);
 const closed={...base,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true};
 const final={...closed,status:"finalized",result:pick,publishedPredictions:[{playerId,name:"<b>player</b>",prediction:pick}],ranking:[{playerId,name:"<b>player</b>",rank:1,score:25,breakdown:{version:1,scoreTenths:250,breakdown:[10,7,5,3].map((basePoints,i)=>({candidateId:pick.candidateIds[i],predictedRank:i+1,actualRank:i+1,basePoints,multiplierTenths:10,scoreTenths:basePoints*10}))}}]};
@@ -475,4 +475,13 @@ test("two edited forms cannot silently replace the first saved order",async()=>{
   assert.equal(b.calls.filter(c=>c.name.endsWith("_save")).length,1);
   assert.deepEqual((await b.controller.save(third)).ownPrediction,third);
   assert.deepEqual(b.calls.filter(c=>c.name.endsWith("_save")).map(c=>c.args.p_expected),[pick,other]);
+});
+
+test("save binds the revision seen with the pick even when the order returned to its old value",async()=>{
+  const h=harness({...base,ownPrediction:pick,pickRevision:playerId});
+  await h.controller.refresh();
+  h.respond(()=>({error:{code:"PT409",message:"ranking prediction changed"}}));
+  await assert.rejects(h.controller.save(other));
+  assert.equal(h.calls.at(-1).args.p_pick_revision,playerId);
+  assert.equal(h.controller.getState().view,null);
 });

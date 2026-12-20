@@ -162,11 +162,11 @@ function createRankingController({client}){
       return mutate("createDraft",()=>api.createDraft(draft));
     },
     save:async prediction=>{
-      const {config,ownPrediction}=requireAction("save");
+      const {config,ownPrediction,pickRevision}=requireAction("save");
       const submitted=validatePrediction(prediction,config);
       return mutate("save",()=>{
         pendingOrder=submitted.candidateIds;
-        return api.save(submitted,config,ownPrediction);
+        return api.save(submitted,config,ownPrediction,pickRevision);
       });
     },
     reviewDraft:async()=>{

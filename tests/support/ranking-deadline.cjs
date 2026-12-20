@@ -25,8 +25,11 @@ function tournamentApi(actor, club, checked = false) {
   const saveArgs = (order, expected) => checked
     ? ["checked_save", payload(order) + (expected ? payload(expected) : ",NULL")]
     : ["save", payload(order)];
-  const rpc = (id, action, extra = "") =>
-    `public.ranking_v1_api_${action}('${club}','${id}',auth.uid()${extra})`;
+  const rpc = (id, action, extra = "") => {
+    const args = `'${club}','${id}',auth.uid()`;
+    const revision = action.startsWith("checked_") ? `,public.ranking_v1_api_pick_revision(${args})` : "";
+    return `public.ranking_v1_api_${action}(${args}${extra}${revision})`;
+  };
   const request = (user, id, ...args) => actor(user) + `SELECT ${rpc(id, ...args)}; COMMIT;`;
   const snapshot = (run, id) => JSON.parse(run(request(1, id, "snapshot")));
   const toggle = value => `SELECT ranking_v1_private.set_hold(${value});`;

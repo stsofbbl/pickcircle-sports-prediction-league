@@ -111,7 +111,7 @@ function createRankingApi({client,getScope,includeStatus=false}){
   }
   function read(view,args,check){
     const event=view==="snapshot";
-    if(!includeStatus)return call("ranking_v1_api_"+view,args,event,check);
+    if(!includeStatus&&!event)return call("ranking_v1_api_"+view,args,event,check);
     return call("ranking_v1_api_read",{
       p_view:view,p_id:args.p_after??args.p_after_id??null,
       p_deadline:args.p_after_deadline??null,p_unsubmitted_only:args.p_unsubmitted_only??false
@@ -188,6 +188,7 @@ function createRankingApi({client,getScope,includeStatus=false}){
       const config=validateConfig(data.config);
       need(["draft","open","resultWait","finalized"].includes(data.status)&&typeof data.predictionsPublic==="boolean"
         &&typeof data.canSubmit==="boolean"&&typeof data.canManage==="boolean"&&Array.isArray(data.ranking)&&Array.isArray(data.publishedPredictions),"invalid ranking snapshot");
+      need(typeof data.pickRevision==="string"&&UUID.test(data.pickRevision),"invalid pick revision");
       if(data.ownPrediction!==null)validatePrediction(data.ownPrediction,config);
       if(!data.predictionsPublic)need(data.publishedPredictions.length===0,"unexpected prediction publication");
       if(data.status==="finalized"){
@@ -195,10 +196,11 @@ function createRankingApi({client,getScope,includeStatus=false}){
         need(data.predictionsPublic&&data.ranking.length===data.publishedPredictions.length,"incomplete final ranking");
       }else need(data.result===null&&data.ranking.length===0,"unexpected ranking result");
     }),
-    save:(prediction,config,expected=null)=>{
+    save:(prediction,config,expected,pickRevision)=>{
+      need(typeof pickRevision==="string"&&UUID.test(pickRevision),"invalid pick revision");
       const p=validatePrediction(prediction,config);
       const previous=expected===null?null:validatePrediction(expected,config);
-      return call("ranking_v1_api_checked_save",{p_prediction:p,p_expected:previous},true,data=>{
+      return call("ranking_v1_api_checked_save",{p_prediction:p,p_expected:previous,p_pick_revision:pickRevision},true,data=>{
         const returned=validatePrediction(data.prediction,config);
         need(returned.candidateIds.every((id,i)=>id===p.candidateIds[i]),"ranking save not confirmed");
       });
@@ -309,7 +311,7 @@ function snapshotView(s,writeStatus="ready"){
   }else need(s.result===null&&s.ranking.length===0,"unconfirmed result");
   return {...event,statusLabel:s.status==="open"&&s.predictionsPublic?"締切・結果待ち":statusLabel(s.status,writeStatus),config,
     candidates:config.candidates.map(c=>({id:c.id,label:c.label,multiplier:c.multiplierTenths/10})),
-    ownPrediction:own,ownPicks:own?displayOrder(own):[],publishedPredictions:published,
+    ownPrediction:own,pickRevision:s.pickRevision,ownPicks:own?displayOrder(own):[],publishedPredictions:published,
     predictionsPublic:s.predictionsPublic,result,ranking,
     actions:{save:writable&&s.canSubmit,edit:writable&&s.canManage&&s.status==="draft",open:writable&&s.canManage&&s.status==="draft",
       close:writable&&s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:writable&&s.canManage&&s.status==="resultWait"&&published.length>0}};
@@ -481,11 +483,11 @@ function createRankingController({client}){
       return mutate("createDraft",()=>api.createDraft(draft));
     },
     save:async prediction=>{
-      const {config,ownPrediction}=requireAction("save");
+      const {config,ownPrediction,pickRevision}=requireAction("save");
       const submitted=validatePrediction(prediction,config);
       return mutate("save",()=>{
         pendingOrder=submitted.candidateIds;
-        return api.save(submitted,config,ownPrediction);
+        return api.save(submitted,config,ownPrediction,pickRevision);
       });
     },
     reviewDraft:async()=>{

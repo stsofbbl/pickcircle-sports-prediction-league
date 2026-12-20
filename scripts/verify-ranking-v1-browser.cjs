@@ -22,7 +22,7 @@ const playerId="00000000-0000-0000-0000-000000000011",rev="a".repeat(32);
 const config={version:1,candidates:["a","b","c","d"].map(id=>({id,label:id==="a"?"<img src=x onerror=alert(1)>":id,multiplierTenths:10}))};
 const pick={version:1,candidateIds:["a","b","c","d"]};
 const scope={actorId,leagueId,eventId};
-let snapshot={...scope,name:"<script>bad</script>",sportType:"baseball",deadline:"2027-01-01T00:00:00Z",config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
+let snapshot={...scope,pickRevision:playerId,name:"<script>bad</script>",sportType:"baseball",deadline:"2027-01-01T00:00:00Z",config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
 let lost=false,paused=false,readOnly=false,late=false;
 const writeStatus=args=>({data:{actorId:args.p_actor_id,leagueId:args.p_league_id,paused:readOnly}});
 const pauseError={code:"55000",message:"ranking writes paused",details:"internal-detail"};
@@ -228,7 +228,7 @@ function fill(kind,ids=pick.candidateIds){
    if(attempt===1){firstArgs=JSON.stringify(args);return {error:{message:"timeout"}};}
    check(JSON.stringify(args)===firstArgs,"creation retry changed ID or content");
    if(attempt===2)return {error:pauseError};
-   created={actorId,leagueId,eventId:args.p_event_id,name:args.p_name,sportType:args.p_sport,deadline:args.p_deadline,config:args.p_config,
+   created={pickRevision:playerId,actorId,leagueId,eventId:args.p_event_id,name:args.p_name,sportType:args.p_sport,deadline:args.p_deadline,config:args.p_config,
     status:"draft",canManage:true,canSubmit:false,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
    return {data:{...created,revision:rev,recovered:true}};
   }
