@@ -5,6 +5,7 @@ const path = require("node:path");
 const { verifySchedule } = require("./ranking-hold-schedule.cjs");
 const { verifyMembership } = require("./ranking-hold-membership.cjs");
 const { verifySwitch } = require("./ranking-hold-switch.cjs");
+const { verifyRecovery } = require("./ranking-hold-recovery.cjs");
 const database = "ranking_hold_test";
 const script = (name) => fs.readFileSync(path.join(__dirname, "../sql/ranking-hold-" + name + ".sql"), "utf8");
 
@@ -89,11 +90,13 @@ function prepareWrites(sql, club, cup, pick) {
   ];
 }
 
-async function verifyHold(t, source, { club, cup, picks, revision, dataDigest, verifyGate, finalize }) {
+async function verifyHold(t, source, { club, cup, picks, revision, dataDigest, verifyGate, finalize, restoreWithRoles }) {
   for (const name of ["apply", "resume", "switch", "unswitch"]) {
     assert.throws(() => source.sql(script(name)), /wrong test database/);
   }
-  const sql = source.restoreCopy(database);
+  const copy = source.createDatabase(database);
+  copy.restore(source.backup());
+  const { sql } = copy;
   const saves = picks.map((pick) => {
     const payload = JSON.stringify(pick);
     return `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),'${payload}')->'prediction'='${payload}'::jsonb;`;
@@ -173,13 +176,14 @@ async function verifyHold(t, source, { club, cup, picks, revision, dataDigest, v
     });
   });
   await t.test("a dedicated hold row lets standings and Koshien sync proceed during transitions", async () => {
-    await verifySwitch(sql, {
-      open: () => source.openSession(database), actor, script, history, save: saves[0], club, cup,
+    await verifySwitch(copy, {
+      actor, script, history, save: saves[0], club, cup,
       changePick: saves[1], expected: picks[1], writes,
       submitBoth: (paused) => simultaneousSaves(source, sql, saves, paused),
     });
     verifyGate(sql);
   });
+  await verifyRecovery(t, copy, { actor, script, club, cup, restoreWithRoles, verifyGate });
   await t.test("removed and deleted members lose access without erasing picks or scores", () => {
     verifyMembership(sql, { actor, script, club, cup, save: saves[0], history });
   });

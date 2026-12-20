@@ -45,20 +45,30 @@ function disposableDatabase(t) {
   const connection = ["-w", "-h", "127.0.0.1", "-p", port, "-U", "postgres"];
   const sql = (input, database = "postgres") =>
     run("psql", ["-XqAt", "-v", "ON_ERROR_STOP=1", ...connection, "-d", database], input);
-  function backup() {
+  function backup(database = "postgres") {
     const dump = path.join(dir, randomBytes(12).toString("hex") + ".dump");
-    run("pg_dump", [...connection, "-Fc", "-f", dump, "postgres"]);
+    run("pg_dump", [...connection, "-Fc", "-f", dump, database]);
     return dump;
   }
   function restore(dump, database = "postgres") {
     run("pg_restore", [...connection, "--exit-on-error", "--single-transaction", "-d", database, dump]);
   }
-  function restoreCopy(name) {
+  function createDatabase(name) {
     assert.match(name, /^[a-z_]+$/);
-    const dump = backup();
     sql(`CREATE DATABASE ${name};`);
-    restore(dump, name);
-    return (input) => sql(input, name);
+    return {
+      name,
+      open: () => openSession(name),
+      sql: (input) => sql(input, name),
+      backup: () => backup(name),
+      restore: (dump) => restore(dump, name),
+    };
+  }
+  function restoreCopy(name) {
+    const dump = backup();
+    const copy = createDatabase(name);
+    copy.restore(dump);
+    return copy.sql;
   }
   // Keep a transaction open while another real client waits for its row lock.
   function openSession(database) {
@@ -73,7 +83,7 @@ function disposableDatabase(t) {
     });
     return { input, done };
   }
-  return { sql: (input) => sql(input), backup, restore: (dump) => restore(dump), restoreCopy, openSession };
+  return { sql: (input) => sql(input), backup: () => backup(), createDatabase, restore: (dump) => restore(dump), restoreCopy, openSession };
 }
 
 module.exports = { available, disposableDatabase };

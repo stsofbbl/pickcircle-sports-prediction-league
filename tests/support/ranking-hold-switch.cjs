@@ -2,7 +2,31 @@
 const assert = require("node:assert/strict");
 const { rows, schedule, checkSchedule, resultHistory } = require("./ranking-hold-schedule.cjs");
 
-async function verifySwitch(sql, { open, actor, script, history, save, club, cup, changePick, expected, writes, submitBoth }) {
+// Leave the transaction open until the competing reads and writes complete.
+async function holding({ sql, open }, statement, probe) {
+  const client = open();
+  try {
+    client.input.write(`${statement}\nSET LOCAL application_name='held_transition';\n`);
+    let pid;
+    for (let i = 0; i < 100; i++) {
+      pid = sql(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
+        AND application_name='held_transition' AND state='idle in transaction';`);
+      if (pid) break;
+      if (i === 99) assert.fail("transaction never became idle");
+      await Promise.race([client.done, new Promise(resolve => setTimeout(resolve, 20))]);
+    }
+    assert.match(pid, /^\d+$/);
+    probe(pid);
+    client.input.end("COMMIT;\n");
+    assert.equal(await client.done, "t");
+  } finally {
+    if (!client.input.writableEnded) client.input.end("ROLLBACK;\n");
+    await Promise.allSettled([client.done]);
+  }
+}
+
+async function verifySwitch(copy, { actor, script, history, save, club, cup, changePick, expected, writes, submitBoth }) {
+  const { sql } = copy;
   const timed = (statement) => sql("SET lock_timeout='250ms'; " + statement);
   const triggerCount = () => sql("SELECT count(*) FROM pg_trigger WHERE tgname='hold_ranking';");
   const standings = () => timed(actor(1) + `SELECT public.ranking_v1_api_snapshot(
@@ -14,35 +38,12 @@ async function verifySwitch(sql, { open, actor, script, history, save, club, cup
   const late = schedule("auto_sync_koshien_late_schedule", rows(10).slice(33));
   const sync = (rpc) => JSON.parse(timed(`SET ROLE service_role; SELECT ${rpc};`));
 
-  // Leave the transaction open until the competing reads and writes complete.
-  async function holding(statement, probe) {
-    const client = open();
-    try {
-      client.input.write(`${statement}\nSET LOCAL application_name='held_transition';\n`);
-      let pid;
-      for (let i = 0; i < 100; i++) {
-        pid = sql(`SELECT pid FROM pg_stat_activity WHERE datname=current_database()
-          AND application_name='held_transition' AND state='idle in transaction';`);
-        if (pid) break;
-        if (i === 99) assert.fail("transaction never became idle");
-        await Promise.race([client.done, new Promise(resolve => setTimeout(resolve, 20))]);
-      }
-      assert.match(pid, /^\d+$/);
-      probe(pid);
-      client.input.end("COMMIT;\n");
-      assert.equal(await client.done, "t");
-    } finally {
-      if (!client.input.writableEnded) client.input.end("ROLLBACK;\n");
-      await Promise.allSettled([client.done]);
-    }
-  }
-
   // Control: installing the old DDL first blocks a later schedule write.
   // Removing the triggers first blocks even a standings read.
   for (const step of ["apply", "resume"]) {
     const ddl = script(step);
     assert.match(ddl, /COMMIT;\s*$/);
-    await holding(ddl.replace(/COMMIT;\s*$/, "SELECT true;"), () => {
+    await holding(copy, ddl.replace(/COMMIT;\s*$/, "SELECT true;"), () => {
       assert.throws(() => sync(early), /lock timeout/);
       if (step === "resume") assert.throws(standings, /lock timeout/);
       else assert.equal(standings(), published);
@@ -83,7 +84,7 @@ async function verifySwitch(sql, { open, actor, script, history, save, club, cup
   assert.equal(write(), "t");
   for (const next of [true, false]) {
     const rpc = next ? early : late;
-    await holding(toggle(next), (pid) => {
+    await holding(copy, toggle(next), (pid) => {
       assert.equal(sql(`SELECT count(*) FROM pg_locks WHERE pid=${pid} AND locktype='relation'
         AND relation IN ('public.events'::regclass,'public.predictions'::regclass,
           'public.results'::regclass,'public.scores'::regclass);`), "0");
@@ -109,7 +110,7 @@ async function verifySwitch(sql, { open, actor, script, history, save, club, cup
   // Hold a real changed pick open. Stop must back off, then preserve it
   // through both transitions and removal of the candidate.
   await submitBoth(false);
-  await holding(actor(1) + changePick, () => {
+  await holding(copy, actor(1) + changePick, () => {
     assert.throws(() => timed(toggle(true)), /could not obtain lock/);
     assert.equal(paused(2), false);
   });
@@ -128,4 +129,4 @@ async function verifySwitch(sql, { open, actor, script, history, save, club, cup
   assert.equal(standings(), published);
 }
 
-module.exports = { verifySwitch };
+module.exports = { verifySwitch, holding };

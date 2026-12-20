@@ -71,7 +71,8 @@ function verifyVisibility(sql) {
 }
 
 function restoreWithRoles(t, source) {
-  const target = disposableDatabase(t);
+  const cluster = disposableDatabase(t);
+  const target = source.name ? cluster.createDatabase(source.name) : cluster;
   assert.notEqual(target.sql("SHOW data_directory;"), source.sql("SHOW data_directory;"));
   const archive = source.backup();
   // pg_dump does not include cluster roles. A failed restore must leave no partial schema.
@@ -81,7 +82,7 @@ function restoreWithRoles(t, source) {
   target.sql(gateway);
   target.restore(archive);
   verifyIdentity(source.sql, target.sql);
-  return target.sql;
+  return target;
 }
 
 function verifyPageAccess(sql) {
@@ -124,7 +125,7 @@ async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate 
   const revision = asUser(sql, 1, `SELECT public.ranking_v1_api_review('${club}','finalize-case',auth.uid())->>'revision';`);
   assert.match(revision, /^[a-f0-9]{32}$/);
   await t.test("pause and resume ranking writes on a disposable copy", async (t) => {
-    await verifyHold(t, source, { club, cup, picks, revision, dataDigest, verifyGate, finalize });
+    await verifyHold(t, source, { club, cup, picks, revision, dataDigest, verifyGate, finalize, restoreWithRoles });
   });
   assert.equal(finalize(sql, revision).recovered, false);
   verifyVisibility(sql);
@@ -132,7 +133,7 @@ async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate 
     SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text) FROM ranking_v1_private.finalize_receipts t;
     SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text) FROM ranking_v1_private.prediction_players t;`)];
   const before = digest(sql);
-  const restored = restoreWithRoles(t, source);
+  const restored = restoreWithRoles(t, source).sql;
   assert.deepEqual(digest(restored), before);
   verifyGate(restored);
   verifyVisibility(restored);
@@ -144,7 +145,7 @@ async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate 
   assert.deepEqual(digest(sql), before);
   await t.test("catalog and pause RPCs reject drift and retain post-restore predictions across removal", (t) => {
     verifyPagesRestore(sql, {
-      restore: () => restoreWithRoles(t, source), verifyGate, digest, verifyAccess: verifyPageAccess,
+      restore: () => restoreWithRoles(t, source).sql, verifyGate, digest, verifyAccess: verifyPageAccess,
       changePrediction(copy) {
         const changed = { version: 1, candidateIds: ["d", "c", "b", "a"] };
         const saved = asUser(copy, 2, `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),'${JSON.stringify(changed)}');`);

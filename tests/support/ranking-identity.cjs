@@ -22,15 +22,20 @@ const effectiveCatalog = catalog
   .replace("unnest(n.nspacl)", `unnest(CASE WHEN n.nspname IN ('ranking_v1_private','yoso_admin_finalize_private')
     THEN coalesce(n.nspacl,acldefault('n',n.nspowner)) ELSE n.nspacl END)`)
   .replace(/(SELECT 'app_relations',[^;]*?)unnest\(c\.relacl\)/, `$1unnest(CASE WHEN (c.nspname,c.relname) IN (
+      ('ranking_v1_private','write_gate'),
       ('ranking_v1_private','finalize_permits'), ('ranking_v1_private','finalize_receipts'),
       ('ranking_v1_private','management_permits'), ('ranking_v1_private','prediction_players'),
       ('yoso_admin_finalize_private','draft_open_permits'))
     AND c.relkind='r' THEN coalesce(c.relacl,acldefault('r',c.relowner)) ELSE c.relacl END)`);
 
-function verifyCatalog(source, copy) {
-  const original = fingerprint(source, catalog);
+function verifyCatalog(source, copy, restoredHold) {
+  // The hold fixture is itself a pg_restore copy. Its private ACLs may
+  // already be NULL. Keep the raw source check for the first restore.
+  const original = fingerprint(source, restoredHold ? effectiveCatalog : catalog);
   assert.equal(original.split("\n").length, 18);
-  assert.equal(fingerprint(source, effectiveCatalog), original);
+  if (!restoredHold) assert.equal(fingerprint(source, effectiveCatalog), original);
+  else assert.notEqual(fingerprint(copy, effectiveCatalog,
+    "GRANT SELECT ON ranking_v1_private.write_gate TO authenticated;"), original);
   assert.equal(fingerprint(copy, effectiveCatalog), original);
   for (const change of [
     "GRANT USAGE ON SCHEMA ranking_v1_private TO anon;",
@@ -39,7 +44,10 @@ function verifyCatalog(source, copy) {
 }
 
 function verifyIdentity(source, copy) {
-  verifyCatalog(source, copy);
+  const database = copy("SELECT current_database();");
+  assert.match(database, /^(postgres|ranking_hold_test)$/);
+  assert.equal(source("SELECT current_database();"), database);
+  verifyCatalog(source, copy, database === "ranking_hold_test");
   const expected = fingerprint(source, identity);
   const counts = expected.split("\n").map((row) => {
     const [category, count, digest] = row.split("|");
@@ -57,8 +65,8 @@ function verifyIdentity(source, copy) {
     "GRANT service_role TO authenticated;",
     "ALTER ROLE authenticated BYPASSRLS;",
     "ALTER ROLE authenticator SET search_path TO public;",
-    "ALTER ROLE authenticated IN DATABASE postgres SET row_security TO off;",
-    "ALTER DATABASE postgres SET search_path TO auth;",
+    `ALTER ROLE authenticated IN DATABASE ${database} SET row_security TO off;`,
+    `ALTER DATABASE ${database} SET search_path TO auth;`,
     "REVOKE USAGE ON SCHEMA auth FROM authenticated;",
     "ALTER FUNCTION auth.uid() SECURITY DEFINER;",
     "REVOKE EXECUTE ON FUNCTION auth.uid() FROM PUBLIC;",
