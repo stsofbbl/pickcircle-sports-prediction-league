@@ -92,7 +92,7 @@ function fill(kind){
  snapshot={...snapshot,sportType:"baseball",name:"<script>bad</script>",config,status:"open",canManage:false,canSubmit:true,deadline:"2027-01-01T00:00:00Z"};
  controller.select(scope);await panel.refresh();
  check(root.textContent.includes("先着200人")&&root.textContent.includes("他の会員の予想は締切まで非公開"),"entry limit or privacy text absent");
- check(!root.querySelector("[data-published-predictions]"),"public list shown before deadline");
+ check(!root.textContent.includes("暫定")&&!root.querySelector("[data-published-predictions]"),"public list shown before deadline");
  check(!action("finalize")&&!action("review-result")&&!action("open"),"member got management controls");
  check(action("save").disabled,"incomplete prediction enabled");
  check(root.querySelector('[data-pick-feedback="own"]').textContent.includes("あと4枠"),"missing progress feedback");
@@ -119,9 +119,17 @@ function fill(kind){
  check(!root.textContent.includes("internal-detail")&&!root.textContent.includes("保存応答・再取得"),"unsafe pause notice");
  paused=false;action("refresh").click();await idle();
  check(action("save")&&!root.textContent.includes("保存を一時停止")&&calls.filter(c=>c.name.endsWith("_save")).length===2,"refresh resent prediction or left stale pause");
+ snapshot={...snapshot,status:"open",canManage:false,canSubmit:false,predictionsPublic:true,ownPrediction:null,publishedPredictions:[]};
+ await panel.refresh();
+ const hasProvisionalNotice=()=>[...root.querySelectorAll("p")].some(p=>p.textContent.includes("暫定")&&p.textContent.includes("「再取得」を押してください"));
+ check(hasProvisionalNotice()&&!root.textContent.includes("提出者ゼロ")&&!root.textContent.includes("提出された予想はありません"),"empty public list described as final before close");
+ check(!action("save")&&!action("close")&&action("refresh")&&root.scrollWidth<=root.clientWidth,"provisional member state");
+ snapshot={...snapshot,canManage:true,publishedPredictions:[{playerId,name:"player",prediction:pick}]};
+ await panel.refresh();
+ check(hasProvisionalNotice()&&action("close")&&!action("review-result"),"missing provisional manager notice");
  snapshot={...snapshot,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true,publishedPredictions:[]};
  controller.select(scope);await panel.refresh();
- check(!action("review-result")&&!action("finalize")&&root.textContent.includes("提出者ゼロ"),"zero submissions allowed futile finalize");
+ check(!root.textContent.includes("暫定")&&!action("review-result")&&!action("finalize")&&root.textContent.includes("提出者ゼロ"),"zero submissions allowed futile finalize");
  snapshot={...snapshot,publishedPredictions:Array.from({length:200},(_,i)=>({playerId:"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"),name:"participant "+(i+1),prediction:pick}))};
  controller.select(scope);await panel.refresh();
  const publicList=root.querySelector("details[data-published-predictions]");

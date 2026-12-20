@@ -303,12 +303,15 @@ async function browser(){
   await m.call("save",other);
   await m.call("verifyStatus",name,"提出済み");
   console.log("PASS: member catalog refreshed after own save, independent of owner submission");
-  const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner"));
+  const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner")&&!privateText.includes("暫定"));
   await delay(Math.max(0,Date.parse(deadline)-Date.now()+400));
-  await a.call("refresh","公開予想");
-  await m.call("refresh","公開予想");
+  for(const client of [a,m]){
+    const snapshot=await client.call("refresh","公開予想");
+    assert.ok(/公開予想は暫定[^「]*「再取得」を押してください/.test(snapshot));
+  }
   const result=await a.call("finalize",ids);
   const memberResult=await m.call("refresh","ランキング");
+  assert.ok(!result.includes("暫定")&&!memberResult.includes("暫定"));
   const config={version:1,candidates:ids.map((id,i)=>({id,label:"Browser team "+(i+1),multiplierTenths:10}))};
   const score=p=>scoreRanking({config,prediction:{version:1,candidateIds:p},result:{version:1,candidateIds:ids}}).scoreTenths/10;
   for(const t of [result,memberResult]){assert.ok(t.includes("1位 Browser owner "+score(ids)+"pt"));assert.ok(t.includes("2位 Browser member "+score(other)+"pt"));}

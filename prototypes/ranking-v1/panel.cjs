@@ -94,6 +94,8 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     const deadline=add(root,"p");
     const time=add(deadline,"time",deadlineLabel(event.deadline));
     deadline.prepend("締切：");time.dateTime=event.deadline;
+    const provisional=v.status==="open"&&v.predictionsPublic;
+    if(provisional)add(root,"p","公開予想は暫定です。締切直前の変更は反映に時間がかかることがあります。少し待って「再取得」を押してください。");
     if(v.actions.save||v.actions.open)add(root,"p","予想の受付は先着200人です。提出済みの予想は締切まで変更できます。");
     if(v.actions.save){
       add(root,"h3","あなたの予想");
@@ -150,7 +152,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
       const label="公開予想（"+v.publishedPredictions.length+"件）";
       if(!v.publishedPredictions.length){
         add(root,"h3",label);
-        add(root,"p","提出された予想はありません。現在の仕様では提出者ゼロの大会を結果確定できません。");
+        if(!provisional)add(root,"p","提出された予想はありません。現在の仕様では提出者ゼロの大会を結果確定できません。");
       }else{
         const disclosure=add(root,"details");disclosure.dataset.publishedPredictions="";
         add(disclosure,"summary",label);
