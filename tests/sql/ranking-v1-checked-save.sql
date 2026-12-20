@@ -8,23 +8,32 @@ LOCK TABLE public.predictions IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 
 -- The setting is untrusted input, never authority. Match the actual before/after
 -- images after the existing owner, deadline and payload checks, including upserts.
-CREATE FUNCTION ranking_v1_private.compare_prediction() RETURNS trigger
+CREATE FUNCTION ranking_v1_private.compare_prediction(p_actual jsonb) RETURNS void
+LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $f$
+BEGIN
+ IF nullif(current_setting('yoso.prediction_comparison',true),'')::jsonb IS DISTINCT FROM p_actual THEN
+   RAISE EXCEPTION 'ranking prediction comparison required' USING ERRCODE='PT409';
+ END IF;
+END $f$;
+REVOKE ALL ON FUNCTION ranking_v1_private.compare_prediction(jsonb) FROM PUBLIC,anon,authenticated;
+
+-- Only resolve the comparison routine for a ranking row. Never consult the
+-- submitted payload to decide which event type a row belongs to.
+CREATE FUNCTION ranking_v1_private.route_prediction() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $f$
-DECLARE target public.predictions%ROWTYPE; comparison jsonb;
+DECLARE target public.predictions%ROWTYPE;
 BEGIN
  IF TG_OP='DELETE' THEN target:=OLD; ELSE target:=NEW; END IF;
  IF EXISTS(SELECT FROM public.events WHERE id=target.event_id AND preset_type='ranking_v1') THEN
-   comparison:=jsonb_build_array(TG_OP,target.event_id,target.user_id,OLD.payload,NEW.payload);
-   IF nullif(current_setting('yoso.prediction_comparison',true),'')::jsonb IS DISTINCT FROM comparison THEN
-     RAISE EXCEPTION 'ranking prediction comparison required' USING ERRCODE='PT409';
-   END IF;
+   PERFORM ranking_v1_private.compare_prediction(
+     jsonb_build_array(TG_OP,target.event_id,target.user_id,OLD.payload,NEW.payload));
  END IF;
  IF TG_OP='DELETE' THEN RETURN OLD; END IF;
  RETURN NEW;
 END $f$;
-REVOKE ALL ON FUNCTION ranking_v1_private.compare_prediction() FROM PUBLIC,anon,authenticated;
+REVOKE ALL ON FUNCTION ranking_v1_private.route_prediction() FROM PUBLIC,anon,authenticated;
 CREATE TRIGGER ranking_v1_require_comparison BEFORE INSERT OR UPDATE OR DELETE ON public.predictions
- FOR EACH ROW EXECUTE FUNCTION ranking_v1_private.compare_prediction();
+ FOR EACH ROW EXECUTE FUNCTION ranking_v1_private.route_prediction();
 
 -- Function-local SET restores the caller's value on exit, even in a batch.
 CREATE FUNCTION public.ranking_v1_api_checked_save(

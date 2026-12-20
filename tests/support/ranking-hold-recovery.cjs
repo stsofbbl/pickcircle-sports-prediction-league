@@ -1,7 +1,7 @@
 // Synthetic data only. Only the new cluster accepts a post-backup change.
 const assert = require("node:assert/strict");
 const { verifyCheckedSave, installComparison, removeComparison } = require("./ranking-checked-save.cjs");
-const { verifyComparisonDrift, verifyQueuedClient, verifyPausedRestore } = require("./ranking-comparison-cutover.cjs");
+const { verifyComparisonDrift, verifyLegacyRecovery, verifyQueuedClient, verifyPausedRestore } = require("./ranking-comparison-cutover.cjs");
 const { verifyDeadline } = require("./ranking-deadline.cjs");
 const { verifyCheckedCapacity } = require("./ranking-checked-capacity.cjs");
 const { holding } = require("./ranking-hold-switch.cjs");
@@ -59,6 +59,10 @@ async function verifyRecovery(t, source, { actor, script, club, cup, restoreWith
     const run = restoreWithRoles(child, source).sql;
     verifyComparisonDrift(run, { actor, status, oldSaveSql, toggle });
     assert.equal(history(run), before);
+  });
+  await t.test("Koshien edits survive comparison failure and shared trigger recovery", async child => {
+    await verifyLegacyRecovery(restoreWithRoles(child, source), { actor, toggle, paused, save, history });
+    assert.equal(history(sql), before);
   });
   await t.test("queued old client follows commit or disconnect at cutover", async child => {
     const isolated = restoreWithRoles(child, source);

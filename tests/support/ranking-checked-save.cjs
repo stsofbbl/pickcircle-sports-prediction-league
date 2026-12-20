@@ -18,7 +18,8 @@ function installComparison(sql) {
 
 const removalSql = `
     DROP TRIGGER ranking_v1_require_comparison ON public.predictions;
-    DROP FUNCTION ranking_v1_private.compare_prediction();
+    DROP FUNCTION ranking_v1_private.route_prediction();
+    DROP FUNCTION ranking_v1_private.compare_prediction(jsonb);
     DROP FUNCTION ${withdrawal};
     DROP FUNCTION ${signature};`;
 function removeComparison(sql) {

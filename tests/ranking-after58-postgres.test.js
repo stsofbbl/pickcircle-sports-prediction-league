@@ -232,7 +232,7 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
       for (const [category, check] of checks) {
         // The original release gate must reject the exact extra objects.
         if (withComparison && category === "function_inventory") {
-          assert.deepEqual(check, { ok: false, observed: "29" });
+          assert.deepEqual(check, { ok: false, observed: "30" });
         } else if (withComparison && category === "trigger_identity_and_enablement") {
           assert.deepEqual(check, { ok: false, observed: "6" });
           assert.equal(run("SELECT count(*) FROM pg_trigger WHERE NOT tgisinternal AND left(tgname,11)='ranking_v1_';"), "7");

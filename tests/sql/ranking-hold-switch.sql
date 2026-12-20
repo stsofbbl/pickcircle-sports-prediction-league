@@ -32,8 +32,10 @@ INSERT INTO ranking_v1_private.write_gate(singleton,paused) VALUES (true,false);
 CREATE FUNCTION ranking_v1_private.comparison_intact() RETURNS boolean
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $f$
   WITH expected(signature, names, result, private_fn, digest) AS (VALUES
-    ('ranking_v1_private.compare_prediction()', NULL::text[], 'trigger', true,
-     'ceebf919f47a2bcc5f454e08d1361e7905392ab2673d311e0988624e3e05371a'),
+    ('ranking_v1_private.compare_prediction(jsonb)', ARRAY['p_actual'], 'void', true,
+     '278808ccbceedff79dc130f6bc4ec73bd8b858099c7bd17aab0fbf5faf34b78d'),
+    ('ranking_v1_private.route_prediction()', NULL::text[], 'trigger', true,
+     '77c9a9af32467e506a7509584a7899eb4754d09b9cd9b8fe8541c61c42cc3819'),
     ('public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb)',
      ARRAY['p_league_id','p_event_id','p_actor_id','p_prediction','p_expected'], 'jsonb', false,
      '37595c90da2bab04d70938f93f44d5a49545be7444ecba80e78de8e83033072d'),
@@ -41,18 +43,18 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path='' AS $f$
      ARRAY['p_league_id','p_event_id','p_actor_id','p_expected'], 'boolean', false,
      '23a8d23250b128765d4ff624180805bf978ba19a9718da27d15a7e87a83df741')
   )
-  SELECT count(*)=3 AND
+  SELECT count(*)=4 AND
     (SELECT count(*) FROM pg_proc f WHERE
       (f.pronamespace='public'::regnamespace AND f.proname IN ('ranking_v1_api_checked_save','ranking_v1_api_checked_withdraw'))
-      OR (f.pronamespace='ranking_v1_private'::regnamespace AND f.proname='compare_prediction'))=3
+      OR (f.pronamespace='ranking_v1_private'::regnamespace AND f.proname IN ('route_prediction','compare_prediction')))=4
     AND (SELECT count(*)=1 AND bool_and(t.tgrelid='public.predictions'::regclass
       AND NOT t.tgisinternal AND t.tgname='ranking_v1_require_comparison'
       AND t.tgenabled='O' AND t.tgtype=31 AND t.tgqual IS NULL AND t.tgnargs=0 AND t.tgattr=''::int2vector)
-      FROM pg_trigger t WHERE t.tgfoid=to_regprocedure('ranking_v1_private.compare_prediction()'))
+      FROM pg_trigger t WHERE t.tgfoid=to_regprocedure('ranking_v1_private.route_prediction()'))
     AND (SELECT count(*) FROM pg_class WHERE oid IN ('public.events'::regclass,'public.predictions'::regclass)
       AND relrowsecurity)=2
   FROM expected e JOIN pg_proc p ON p.oid=to_regprocedure(e.signature)
-  WHERE p.proowner='postgres'::regrole AND p.prosecdef=e.private_fn AND p.prokind='f'
+  WHERE p.proowner='postgres'::regrole AND p.prosecdef=(e.result='trigger') AND p.prokind='f'
     AND p.prolang=(SELECT oid FROM pg_language WHERE lanname='plpgsql')
     AND NOT p.proisstrict AND NOT p.proretset AND p.provolatile='v' AND p.pronargdefaults=0
     AND p.proargnames IS NOT DISTINCT FROM e.names AND p.prorettype=e.result::regtype
@@ -73,7 +75,7 @@ DO $$ BEGIN
   IF current_database()='yoso_ranking_v1_test' OR EXISTS (
     SELECT FROM pg_proc WHERE (pronamespace='public'::regnamespace
       AND proname IN ('ranking_v1_api_checked_save','ranking_v1_api_checked_withdraw'))
-      OR (pronamespace='ranking_v1_private'::regnamespace AND proname='compare_prediction')
+      OR (pronamespace='ranking_v1_private'::regnamespace AND proname IN ('route_prediction','compare_prediction'))
   ) THEN
     IF ranking_v1_private.comparison_intact() IS NOT TRUE THEN
       RAISE EXCEPTION 'incomplete comparison gate';

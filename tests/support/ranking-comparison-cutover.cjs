@@ -1,13 +1,19 @@
 // Rehearse both installation orders on synthetic restore clusters only.
 const assert = require("node:assert/strict");
+const { rows, schedule } = require("./ranking-hold-schedule.cjs");
 const { holding } = require("./ranking-hold-switch.cjs");
 const { compete, installComparison, removeComparison, setupSql, removalSql } = require("./ranking-checked-save.cjs");
 
+const intact = "SELECT ranking_v1_private.comparison_intact();";
+const brokenComparison = `CREATE OR REPLACE FUNCTION ranking_v1_private.compare_prediction(p_actual jsonb) RETURNS void
+  LANGUAGE plpgsql SECURITY INVOKER SET search_path='' AS $$ BEGIN RAISE EXCEPTION 'unexpected body'; END $$;`;
+const legacyUpdate = `UPDATE public.predictions SET payload='{"legacy":false}'
+  WHERE event_id='legacy' AND user_id=auth.uid() RETURNING payload='{"legacy":false}'::jsonb;`;
+
 function verifyComparisonDrift(run, { actor, status, oldSaveSql, toggle }) {
-  const intact = "SELECT ranking_v1_private.comparison_intact();";
   const changes = [
     `CREATE TRIGGER redundant_comparison BEFORE INSERT OR UPDATE OR DELETE ON public.predictions
-      FOR EACH ROW EXECUTE FUNCTION ranking_v1_private.compare_prediction();`,
+      FOR EACH ROW EXECUTE FUNCTION ranking_v1_private.route_prediction();`,
     "ALTER TABLE public.predictions DISABLE TRIGGER ranking_v1_require_comparison;",
     "DROP TRIGGER ranking_v1_require_comparison ON public.predictions;",
     "ALTER TABLE public.predictions DISABLE ROW LEVEL SECURITY;",
@@ -15,16 +21,23 @@ function verifyComparisonDrift(run, { actor, status, oldSaveSql, toggle }) {
     "DROP FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb);",
     "ALTER FUNCTION public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb) SECURITY DEFINER;",
     "ALTER FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb) RESET ALL;",
-    "GRANT EXECUTE ON FUNCTION ranking_v1_private.compare_prediction() TO authenticated;",
+    "GRANT EXECUTE ON FUNCTION ranking_v1_private.route_prediction() TO authenticated;",
+    "GRANT EXECUTE ON FUNCTION ranking_v1_private.compare_prediction(jsonb) TO authenticated;",
+    "ALTER FUNCTION ranking_v1_private.compare_prediction(jsonb) SECURITY DEFINER;",
+    "DROP FUNCTION ranking_v1_private.compare_prediction(jsonb);",
     "GRANT EXECUTE ON FUNCTION public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb) TO anon;",
     "REVOKE EXECUTE ON FUNCTION public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb) FROM authenticated;",
     "CREATE FUNCTION public.ranking_v1_api_checked_save() RETURNS boolean LANGUAGE sql AS 'SELECT false';",
-    `CREATE OR REPLACE FUNCTION ranking_v1_private.compare_prediction() RETURNS trigger
-      LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$ BEGIN RAISE EXCEPTION 'unexpected body'; END $$;`,
+    brokenComparison,
   ];
   installComparison(run);
   assert.equal(run(intact), "t");
+  const sync = schedule("auto_sync_koshien_official_schedule", rows(11).slice(0, 33));
   for (const change of changes) {
+    assert.equal(run(actor(1, change) + legacyUpdate + "ROLLBACK;"), "t", change);
+    assert.equal(run(`BEGIN; ${change} SET LOCAL ROLE service_role;
+      SELECT (${sync}->>'changed')::int=32; RESET ROLE;
+      SELECT total_score=25 FROM public.scores WHERE event_id='legacy'; ROLLBACK;`), "t\nt", change);
     assert.equal(JSON.parse(run(actor(2, change) + status + "ROLLBACK;")).paused, true, change);
     assert.throws(() => run(actor(2, change) + oldSaveSql), /ranking writes paused/, change);
     assert.throws(() => run("BEGIN;" + toggle(true) + change + toggle(false) + "ROLLBACK;"),
@@ -32,6 +45,52 @@ function verifyComparisonDrift(run, { actor, status, oldSaveSql, toggle }) {
   }
   assert.equal(run(intact), "t");
   assert.equal(JSON.parse(run(actor(2) + status + "ROLLBACK;")).paused, false);
+}
+
+// A fault in the shared trigger itself still affects both event types. Rehearse
+// restoring its verified definition without dropping the trigger or lifting the hold.
+async function verifyLegacyRecovery(copy, { actor, toggle, paused, save, history }) {
+  const run = copy.sql;
+  installComparison(run);
+  assert.equal(run(intact), "t");
+  const definition = name => run(`SELECT pg_get_functiondef('ranking_v1_private.${name}'::regprocedure);`);
+  const compare = definition("compare_prediction(jsonb)");
+  const route = definition("route_prediction()");
+  const id = run(actor(1) + "SELECT id FROM public.predictions WHERE event_id='legacy' AND user_id=auth.uid(); COMMIT;");
+  assert.match(id, /^\d+$/);
+  const protectedHistory = history(run, id);
+  run(brokenComparison);
+  assert.equal(paused(run), true);
+  run(toggle(true));
+  assert.equal(run(actor(1) + legacyUpdate + "COMMIT;"), "t");
+  assert.equal(run(actor(2) + `INSERT INTO public.predictions(event_id,user_id,payload)
+    VALUES ('legacy',auth.uid(),'{"legacy":true}') RETURNING true;
+    DELETE FROM public.predictions WHERE event_id='legacy' AND user_id=auth.uid() RETURNING true;
+    ROLLBACK;`), "t\nt");
+  run(compare);
+  assert.equal(run(intact), "t");
+  assert.equal(paused(run), true);
+  const after = history(run);
+  run(`CREATE OR REPLACE FUNCTION ranking_v1_private.route_prediction() RETURNS trigger
+    LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$ BEGIN RAISE EXCEPTION 'route unavailable'; END $$;`);
+  assert.equal(run(intact), "f");
+  assert.throws(() => run(actor(1) + legacyUpdate), /route unavailable/);
+  assert.throws(() => run(toggle(false)), /incomplete comparison gate/);
+  const repair = "BEGIN; SET LOCAL lock_timeout='250ms';" + route + ";" + intact;
+  assert.equal(run(repair), "t"); // disconnect before commit
+  assert.equal(run(intact), "f");
+  await holding(copy, actor(1) + `SELECT payload='{"legacy":false}'::jsonb FROM public.predictions WHERE id=${id};`, () => {
+    assert.throws(() => run("BEGIN; SET LOCAL lock_timeout='250ms';" + removalSql + "COMMIT;"), /lock timeout/);
+    assert.equal(run(repair + "COMMIT;"), "t");
+    assert.equal(run(actor(1) + legacyUpdate + "ROLLBACK;"), "t");
+    assert.equal(paused(run), true);
+    assert.throws(() => run(save), /ranking writes paused/);
+  });
+  run(toggle(false));
+  assert.equal(paused(run), false);
+  assert.throws(() => run(save), /ranking prediction comparison required/);
+  assert.equal(history(run), after);
+  assert.equal(history(run, id), protectedHistory);
 }
 
 async function verifyQueuedClient(copy, { save, remove, switchSql, verifyGate }) {
@@ -98,4 +157,4 @@ async function verifyPausedRestore(copy, restore, { actor, club, cup, save, togg
   assert.equal(history(run), latest);
 }
 
-module.exports = { verifyComparisonDrift, verifyQueuedClient, verifyPausedRestore };
+module.exports = { verifyComparisonDrift, verifyLegacyRecovery, verifyQueuedClient, verifyPausedRestore };
