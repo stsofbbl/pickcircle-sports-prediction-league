@@ -240,6 +240,7 @@ function fill(kind,ids=pick.candidateIds){
     status:"draft",canManage:true,canSubmit:false,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
    return {data:{...created,revision:rev,recovered:true}};
   }
+  if(name.endsWith("_draft_review")&&created&&args.p_event_id===created.eventId)return {data:{...created,revision:rev,recovered:false}};
   if(args.p_view==="snapshot"&&args.p_id==="same-name-event")return {data:{...existing,eventId:args.p_id,paused:readOnly}};
   if(args.p_view==="snapshot")return args.p_id===existing.eventId?{data:{...existing,paused:readOnly}}:created?{data:{...created,paused:readOnly}}:{error:{code:"42501"}};
   throw Error("unexpected workspace RPC "+name);
@@ -322,7 +323,9 @@ function fill(kind,ids=pick.candidateIds){
  const code=root.querySelector('[data-draft-field="custom-sport"]');
  check(sport?.value==="baseball"&&code.disabled,"default sport or custom control");
  check(sport.getBoundingClientRect().height>=44,"sport touch target too small");
- for(const [key,label] of [["soccer","サッカー"],["basketball","バスケットボール"],["boxing","ボクシング"],["combat","格闘技"],["mma","総合格闘技"]]){
+ for(const [key,label] of [["soccer","サッカー"],["basketball","バスケットボール"],["boxing","ボクシング"],["combat","格闘技"],["mma","総合格闘技"],
+   ["volleyball","バレーボール"],["tennis","テニス"],["rugby","ラグビー"],
+   ["judo","柔道"],["swimming","水泳"],["table-tennis","卓球"]]){
   change(sport,key);
   check(sport.selectedOptions[0]?.textContent===label&&!action("create-draft").disabled,"sport unavailable "+key);
  }
@@ -333,20 +336,20 @@ function fill(kind,ids=pick.candidateIds){
  check(!action("create-draft").disabled,"valid custom sport rejected");
  change(code,"bad code");
  check(action("create-draft").disabled,"invalid code unexpectedly accepted");
- change(sport,"soccer");
+ change(sport,"table-tennis");
  check(code.disabled&&!action("create-draft").disabled,"inactive custom sport blocked submission");
  action("create-draft").click();
  async function until(fn){for(let i=0;i<100;i++){await Promise.resolve();if(fn())return;}throw Error("workspace operation incomplete");}
  await until(()=>!!action("verify-creation"));
  check(!action("new-draft")&&!action("retry-creation"),"ambiguous create allowed immediate retry or new ID");
  check(Date.parse(JSON.parse(firstArgs).p_deadline)===futureInstant,"JST input sent wrong UTC instant");
- check(JSON.parse(firstArgs).p_sport==="soccer","wrong sport submitted");
+ check(JSON.parse(firstArgs).p_sport==="table-tennis","wrong sport submitted");
  const savedId=JSON.parse(firstArgs).p_event_id;
  ws.dispose();ws=RankingFixture.mountRankingWorkspace(root,wsOptions);
  await ws.setContext({actorId,leagueId,canManage:true});
  check(action("verify-creation")&&root.textContent.includes(savedId),"reload did not restore exact ID");
  check(!action("retry-creation"),"restored pending allowed retry before read");
- check(root.textContent.includes("サッカー（soccer）")&&root.textContent.includes("日本時間"),"missing pending event context");
+ check(root.textContent.includes("卓球（table-tennis）")&&root.textContent.includes("日本時間"),"missing pending event context");
  const journalKey="yoso:ranking-v1:pending:"+actorId+":"+leagueId,unchangedJournal=sessionStorage.getItem(journalKey);
  action("browse-existing").click();await until(()=>!!action("select-event"));
  check(!action("new-draft")&&action("resume-creation"),"pending catalog allowed new creation");
@@ -389,6 +392,10 @@ function fill(kind,ids=pick.candidateIds){
  action("back-catalog").click();await until(()=>!!action("select-event"));
  action("select-event").click();await until(()=>!!action("back-catalog"));
  check(root.textContent.includes("New Cup"),"selected draft not displayed");
+ check(root.textContent.includes("卓球（table-tennis）"),"saved sport not displayed");
+ action("review-draft").click();await until(()=>!!action("edit-draft"));
+ action("edit-draft").click();await until(()=>!!action("save-draft"));
+ check(root.querySelector('select[data-draft-field="sport"]')?.value==="table-tennis","saved sport not restored in editor");
  await ws.setContext(null);
  check(!root.textContent.includes("New Cup"),"workspace logout retained draft");
  ws.dispose();

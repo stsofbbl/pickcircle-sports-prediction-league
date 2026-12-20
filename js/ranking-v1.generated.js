@@ -536,6 +536,8 @@ module.exports={createRankingController};
 const {validateConfig}=require("./contract.cjs");
 const sports=new Map([
  ["baseball","野球"],["soccer","サッカー"],["basketball","バスケットボール"],
+ ["volleyball","バレーボール"],["tennis","テニス"],["table-tennis","卓球"],
+ ["rugby","ラグビー"],["swimming","水泳"],["judo","柔道"],
  ["boxing","ボクシング"],["combat","格闘技"],["mma","総合格闘技"],
 ]);
 function sportLabel(code){
@@ -586,7 +588,7 @@ function mountDraftForm(parent,{initial=null,newId,submit,cancel,active=()=>true
  add(sport,"option","その他（コードを指定）").value="";
  const initialSport=initial?.sportType??"baseball";
  sport.value=sports.has(initialSport)?initialSport:"";
- const custom=input(form,"競技コード（例：volleyball）","custom-sport",sport.value?"":initialSport);
+ const custom=input(form,"競技コード（例：badminton）","custom-sport",sport.value?"":initialSport);
  custom.maxLength=32;custom.autocapitalize="none";custom.spellcheck=false;
  function sportCode(){return sport.value||custom.value;}
  const deadline=input(form,"締切（日本時間）","deadline",initial?.deadline?toJstLocal(initial.deadline):"","datetime-local");
