@@ -2,6 +2,8 @@
 const assert = require("node:assert/strict");
 const { disposableDatabase } = require("./postgres.cjs");
 const { verifyPagesRestore } = require("./ranking-pages.cjs");
+const { verifyIdentity } = require("./ranking-identity.cjs");
+const gateway = "CREATE ROLE authenticator NOLOGIN NOINHERIT; GRANT anon, authenticated TO authenticator;";
 
 const club = "00000000-0000-0000-0000-000000000010";
 const cup = "b0000000-0000-4000-8000-000000000099";
@@ -12,6 +14,7 @@ const picks = [
 
 function asUser(sql, user, statement) {
   return sql(`BEGIN;
+    SET LOCAL SESSION AUTHORIZATION authenticator;
     SET LOCAL request.jwt.claim.sub='00000000-0000-0000-0000-00000000000${user}';
     SET LOCAL ROLE authenticated;
     ${statement}
@@ -21,6 +24,7 @@ function asUser(sql, user, statement) {
 function submitPicks(sql, inputs) {
   sql(`BEGIN;
     ${inputs}
+    SET LOCAL SESSION AUTHORIZATION authenticator;
     SET LOCAL request.jwt.claim.sub='00000000-0000-0000-0000-000000000001';
     SET LOCAL ROLE authenticated;
     DO $case$ DECLARE draft jsonb;
@@ -73,10 +77,9 @@ function restoreWithRoles(t, source) {
   assert.throws(() => target.restore(archive), /role .* does not exist/);
   assert.equal(target.sql("SELECT to_regclass('public.events') IS NULL AND to_regnamespace('ranking_v1_private') IS NULL;"), "t");
   target.sql("CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN; CREATE ROLE service_role NOLOGIN;");
-  const roles = `SELECT rolname,rolsuper,rolinherit,rolcreaterole,rolcreatedb,rolcanlogin,rolreplication,rolbypassrls
-    FROM pg_roles WHERE rolname IN ('anon','authenticated','service_role') ORDER BY rolname;`;
-  assert.equal(target.sql(roles), source.sql(roles));
+  target.sql(gateway);
   target.restore(archive);
+  verifyIdentity(source.sql, target.sql);
   return target.sql;
 }
 
@@ -97,6 +100,7 @@ function verifyPageAccess(sql) {
 async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate }) {
   const { sql } = source;
   verifyGate(sql);
+  sql(gateway);
   submitPicks(sql, inputs);
   const revision = asUser(sql, 1, `SELECT public.ranking_v1_api_review('${club}','finalize-case',auth.uid())->>'revision';`);
   assert.match(revision, /^[a-f0-9]{32}$/);
