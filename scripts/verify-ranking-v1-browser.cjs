@@ -154,7 +154,10 @@ function fill(kind){
  const existing={...snapshot,eventId:"existing-event",name:"Existing Cup",status:"open",canManage:true,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
  const catalogRow=e=>({id:e.eventId,name:e.name,sport_type:e.sportType,status:e.status,prediction_deadline:e.deadline});
  const wsCalls=[];
+ let revoked=false,offline=false;
  const wsOptions={client:{rpc:async(name,args)=>{
+  if(offline)return {error:{message:"offline"}};
+  if(revoked)return {error:{code:"42501"}};
   if(name.endsWith("_write_status"))return writeStatus(args);
   wsCalls.push({name,args});
   if(args.p_view==="list")return {data:{actorId,leagueId,paused:readOnly,events:[...(created?[catalogRow(created)]:[]),catalogRow(existing),...catalogExtras],truncated:false}};
@@ -287,6 +290,20 @@ function fill(kind){
  check(!root.textContent.includes(savedId),"other actor saw pending draft");
  await ws.setContext({actorId,leagueId,canManage:true});
  check(action("verify-creation"),"pending lost after context change");
+ action("browse-existing").click();await until(()=>!!action("select-event"));
+ action("select-event").click();await until(()=>!!action("save"));
+ revoked=true;
+ action("refresh").click();await until(()=>root.textContent.includes("所属・権限"));
+ offline=true;
+ action("back-catalog").click();await until(()=>!!action("resume-creation"));
+ action("resume-creation").click();
+ check(!root.textContent.includes(savedId)&&!root.textContent.includes("New Cup"),"offline navigation exposed revoked draft");
+ offline=false;
+ action("verify-creation").click();await until(()=>!!action("verify-creation"));
+ check(root.textContent.includes("所属")&&!root.textContent.includes(savedId)&&!root.textContent.includes("New Cup")
+   &&!action("retry-creation")&&!action("browse-existing"),"revocation retained pending draft or retry");
+ check(sessionStorage.getItem(journalKey)===unchangedJournal&&attempt===1,"revocation changed pending record");
+ revoked=false;
  readOnly=true;
  action("verify-creation").click();await until(()=>!!action("verify-creation"));
  check(!action("retry-creation")&&root.textContent.includes("保存を一時停止")&&attempt===1,"paused pending offered retry");

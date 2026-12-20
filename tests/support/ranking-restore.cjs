@@ -123,8 +123,8 @@ async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate 
   submitPicks(sql, inputs);
   const revision = asUser(sql, 1, `SELECT public.ranking_v1_api_review('${club}','finalize-case',auth.uid())->>'revision';`);
   assert.match(revision, /^[a-f0-9]{32}$/);
-  await t.test("pause and resume ranking writes on a disposable copy", async () => {
-    await verifyHold(source, { club, cup, picks, revision, dataDigest, verifyGate, finalize });
+  await t.test("pause and resume ranking writes on a disposable copy", async (t) => {
+    await verifyHold(t, source, { club, cup, picks, revision, dataDigest, verifyGate, finalize });
   });
   assert.equal(finalize(sql, revision).recovered, false);
   verifyVisibility(sql);

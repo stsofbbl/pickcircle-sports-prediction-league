@@ -93,6 +93,15 @@ window.fixture={
   [...root.querySelectorAll('[data-draft-field="candidate-label"]')].forEach((e,i)=>change(e,"Browser team "+(i+1)));
   await action("create-draft",()=>!!button(pendingExpected?"verify-creation":"review-draft"));return true;
  },
+ async pendingDenied(name){
+  const key="yoso:ranking-v1:pending:"+onlineAuthUser.id+":"+rankingV1HostContext().leagueId;
+  const record=sessionStorage.getItem(key);
+  check(record&&root.textContent.includes(name),"missing pending draft before revocation");
+  await action("verify-creation",()=>root.textContent.includes("所属・権限"));
+  check(!root.textContent.includes(name)&&!root.textContent.includes(JSON.parse(record).id),"revoked draft retained");
+  check(!button("retry-creation")&&!button("browse-existing")&&sessionStorage.getItem(key)===record,"unsafe recovery");
+  return true;
+ },
  async browseAndRecover(name){
   const key="yoso:ranking-v1:pending:"+onlineAuthUser.id+":"+rankingV1HostContext().leagueId;
   const record=sessionStorage.getItem(key);check(record,"missing pending journal");
@@ -304,7 +313,13 @@ async function browser(){
   assert.equal(createCalls,beforeCreate+1,"unexpected retry of committed create");
   assert.equal(sql("SELECT count(*) FROM public.events WHERE id='"+hiddenCreateId+"' AND status='draft'"),"1");
   console.log("PASS: committed creation with lost proxy response, browse another event, recover exact ID without resending");
-  sql("UPDATE public.league_members SET membership_status='removed' WHERE league_id='"+club+"' AND user_id='"+member.uid+"'");
+  hideCreateResponse=true;
+  const pendingName="Pending "+randomUUID().slice(0,8);
+  await a.call("create",pendingName,new Date(Date.now()+86400000).toISOString(),true);
+  sql("UPDATE public.league_members SET membership_status='removed' WHERE league_id='"+club+"' AND user_id IN ('"+owner.uid+"','"+member.uid+"')");
+  await a.call("pendingDenied",pendingName);
+  assert.equal(createCalls,beforeCreate+2,"denied creation retried");
+  console.log("PASS: revoked manager loses pending draft display without resubmission");
   await m.call("membershipDenied");
   await a.call("leave");await a.call("logout");await m.call("logout");await x.call("logout");
   console.log("PASS: actual Chrome independent profiles + real GoTrue/SDK/PostgREST, creation/open/save/deadline/finalize/ranking/revocation/logout; "+calls+" local HTTP requests");

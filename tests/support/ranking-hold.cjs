@@ -2,6 +2,8 @@
 const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
+const { verifySchedule } = require("./ranking-hold-schedule.cjs");
+const { verifyMembership } = require("./ranking-hold-membership.cjs");
 const database = "ranking_hold_test";
 const script = (name) => fs.readFileSync(path.join(__dirname, "../sql/ranking-hold-" + name + ".sql"), "utf8");
 
@@ -12,11 +14,11 @@ function actor(user) {
     SET LOCAL ROLE authenticated;`;
 }
 
-async function waitForLocks(sql, name, mode, granted, count) {
+async function waitForLocks(sql, name, mode, granted, count, relation = "predictions") {
   for (let attempt = 0; attempt < 100; attempt++) {
     const observed = sql(`SELECT count(DISTINCT a.pid) FROM pg_stat_activity a JOIN pg_locks l ON a.pid=l.pid
       WHERE a.datname=current_database() AND application_name='${name}'
-        AND l.relation='public.predictions'::regclass AND l.mode='${mode}'
+        AND l.relation='public.${relation}'::regclass AND l.mode='${mode}'
         AND l.granted=${granted} AND a.state='${granted ? "idle in transaction" : "active"}';`);
     if (Number(observed) === count) return;
     await new Promise((resolve) => setTimeout(resolve, 20));
@@ -26,13 +28,13 @@ async function waitForLocks(sql, name, mode, granted, count) {
 
 // Observe an actual lock held by a second client. Neither transition
 // should wait behind traffic or leave a partially installed set of triggers.
-async function contend(source, sql, statement, mode, transition, expectedTriggers) {
+async function contend(source, sql, statement, mode, transition, { relation = "predictions", begin = actor(1) } = {}) {
   const client = source.openSession(database);
   try {
-    client.input.write(`SET application_name='hold_client'; ${actor(1)} ${statement} RESET ROLE;\n`);
-    await Promise.race([client.done, waitForLocks(sql, "hold_client", mode, true, 1)]);
+    client.input.write(`SET application_name='hold_client'; ${begin} ${statement} RESET ROLE;\n`);
+    await Promise.race([client.done, waitForLocks(sql, "hold_client", mode, true, 1, relation)]);
     assert.throws(() => sql(script(transition)), /could not obtain lock on relation/);
-    assert.equal(sql("SELECT count(*) FROM pg_trigger WHERE tgname='hold_ranking' AND tgenabled='O';"), expectedTriggers);
+    assert.equal(sql("SELECT count(*) FROM pg_trigger WHERE tgname='hold_ranking' AND tgenabled='O';"), transition === "apply" ? "0" : "4");
     client.input.end("COMMIT;\n");
     assert.equal(await client.done, "t");
   } finally {
@@ -85,7 +87,7 @@ function prepareWrites(sql, club, cup, pick) {
   ];
 }
 
-async function verifyHold(source, { club, cup, picks, revision, dataDigest, verifyGate, finalize }) {
+async function verifyHold(t, source, { club, cup, picks, revision, dataDigest, verifyGate, finalize }) {
   for (const name of ["apply", "resume"]) {
     assert.throws(() => source.sql(script(name)), /wrong test database/);
   }
@@ -94,7 +96,7 @@ async function verifyHold(source, { club, cup, picks, revision, dataDigest, veri
     const payload = JSON.stringify(pick);
     return `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),'${payload}')->'prediction'='${payload}'::jsonb;`;
   });
-  await contend(source, sql, saves[1], "RowExclusiveLock", "apply", "0");
+  await contend(source, sql, saves[1], "RowExclusiveLock", "apply");
   verifyGate(sql);
   const writes = prepareWrites(sql, club, cup, picks[0]);
   const attempt = (statement) => sql(actor(1) + statement + "ROLLBACK;");
@@ -128,7 +130,7 @@ async function verifyHold(source, { club, cup, picks, revision, dataDigest, veri
   assert.equal(sql("SELECT total_score=25 FROM public.scores WHERE event_id='legacy';"), "t");
   assert.deepEqual(digest(), before);
   await contend(source, sql, `SELECT count(*)=1 FROM public.predictions WHERE event_id='${cup}';`,
-    "AccessShareLock", "resume", "4");
+    "AccessShareLock", "resume");
   assert.throws(() => attempt(saves[0]), /ranking writes paused/);
   assert.equal(status(1).paused, true);
   sql(script("resume"));
@@ -156,6 +158,21 @@ async function verifyHold(source, { club, cup, picks, revision, dataDigest, veri
   sql(script("resume"));
   assert.deepEqual(digest(), finished);
   verifyGate(sql);
+
+  const history = (syncing = false) => sql(["public.events", "public.predictions", "public.results", "public.scores",
+    "ranking_v1_private.prediction_players", "ranking_v1_private.finalize_receipts"].map(table =>
+    `SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text) FROM ${table} t
+      ${syncing && table === "public.results" ? "WHERE event_id <> 'legacy'" : ""};`).join("\n"));
+  await t.test("Koshien schedule commits survive both hold transitions", async () => {
+    await verifySchedule(sql, {
+      actor, script, history: () => history(true), save: saves[0],
+      contend: (statement, transition, begin) => contend(source, sql, statement, "RowExclusiveLock",
+        transition, { relation: "results", begin }),
+    });
+  });
+  await t.test("removed and deleted members lose access without erasing picks or scores", () => {
+    verifyMembership(sql, { actor, script, club, cup, save: saves[0], history });
+  });
 }
 
 module.exports = { verifyHold };

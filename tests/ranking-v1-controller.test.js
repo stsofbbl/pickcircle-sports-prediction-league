@@ -256,3 +256,28 @@ test("a denied recovery check overrides a malformed draft that claimed writes we
   assert.equal(controller.getState().writeStatus,"unknown");
   assert.equal(controller.getState().view,null);
 });
+
+test("membership loss during a pause refresh overrides the pause notice",async()=>{
+  const h=harness();
+  await h.controller.refresh();
+  h.status(()=>({data:{actorId,leagueId,paused:true}}));
+  h.respond(async()=>({error:{code:"42501"}}));
+  await assert.rejects(h.controller.save(pick),e=>e.code==="42501");
+  assert.equal(h.controller.getState().view,null);
+  assert.equal(h.controller.getState().error,"denied_reload_required");
+  assert.equal(h.controller.getState().writeStatus,"unknown");
+  assert.ok(h.calls.every(c=>c.name==="ranking_v1_api_read"));
+});
+
+test("access loss after save acknowledgement never implies a failed write",async()=>{
+  const h=harness();
+  await h.controller.refresh();
+  h.respond(async(name,args)=>name.endsWith("_save")
+    ?{data:{actorId,leagueId,eventId,prediction:args.p_prediction}}:{error:{code:"42501"}});
+  await assert.rejects(h.controller.save(pick));
+  const state=h.controller.getState();
+  assert.equal(state.accessDenied,true);
+  assert.equal(state.error,"confirmed_reload_failed");
+  assert.equal(state.view,null);
+  assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,1);
+});

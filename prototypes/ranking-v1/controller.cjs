@@ -9,7 +9,7 @@ const copy=v=>JSON.parse(JSON.stringify(v));
 function need(ok,message){if(!ok)throw new Error(message);}
 function createRankingController({client}){
   let scope=null,generation=0;
-  const initialState=()=>({writeStatus:"unknown",catalog:null,view:null,review:null,busy:null,error:null,notice:null});
+  const initialState=()=>({writeStatus:"unknown",accessDenied:false,catalog:null,view:null,review:null,busy:null,error:null,notice:null});
   let state=initialState();
   const api=createRankingApi({client,getScope:()=>scope,includeStatus:true});
   const reset=()=>{state=initialState();};
@@ -18,7 +18,10 @@ function createRankingController({client}){
     need(next&&typeof next.actorId==="string"&&uuid.test(next.actorId)&&typeof next.leagueId==="string"&&uuid.test(next.leagueId),"invalid selection");
     const eventId=next.eventId??null;
     need(eventId===null||typeof eventId==="string"&&eventId.length>0&&eventId.length<=128,"invalid event selection");
+    // Switching screens or failing offline is not proof of restored membership.
+    const denied=state.accessDenied&&scope?.actorId===next.actorId&&scope.leagueId===next.leagueId;
     scope={actorId:next.actorId,leagueId:next.leagueId,eventId,generation:++generation};reset();
+    state.accessDenied=denied;
   }
   function current(s){need(scope===s,"ranking selection changed");}
   function errorKind(error,mutation,acknowledged){
@@ -41,6 +44,7 @@ function createRankingController({client}){
   async function withStatus(s,request){
     state.writeStatus="unknown";
     const data=await request;current(s);
+    state.accessDenied=false;
     state.writeStatus=data.paused===false?"ready":data.paused===true?"paused":"unknown";
     return data;
   }
@@ -53,6 +57,12 @@ function createRankingController({client}){
       state.writeStatus="unknown";
       const status=await writeStatus();current(s);
       state.writeStatus=status;
+      // The draft may not exist. A successful independent membership check
+      // distinguishes this case from loss of access to the whole club.
+      if(status!=="unknown"){
+        state.accessDenied=false;
+        if(error?.code==="42501")throw new Error("draft unavailable");
+      }
       throw error;
     }
   }
@@ -83,6 +93,11 @@ function createRankingController({client}){
     }catch(error){
       if(scope===s){
         state.view=readOnlyView;state.catalog=null;state.review=null;
+        if(error?.code==="42501"){
+          state.writeStatus="unknown";
+          state.accessDenied=true;
+          blocked=null;
+        }
         state.error=blocked||errorKind(error,mutation,acknowledged);
       }
       throw error;

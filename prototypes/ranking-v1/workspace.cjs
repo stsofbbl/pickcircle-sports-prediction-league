@@ -169,6 +169,11 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
   function render(){
     clear();
     if(!context){add(root,"p","クラブを選択してください。");return;}
+    if(mode==="pending"&&controller.getState().accessDenied){
+      add(root,"p",busy?"通信中…":"クラブの所属・権限を確認できません。大会の作成情報を非表示にしています。").setAttribute("role","status");
+      if(!busy)button(root,"所属と作成状況を再確認","verify-creation",verifyPending);
+      return;
+    }
     if(message){const e=add(root,"p",message);e.setAttribute("role","status");}
     if(busy){add(root,"p","通信中…");return;}
     if(mode==="pending"){
