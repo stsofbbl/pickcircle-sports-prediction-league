@@ -422,3 +422,27 @@ test("checking blocked history ignores pending requests for other clubs and trac
   assert.match(h.context.clubPathwayState.message, /承認待ち/);
   assert.doesNotMatch(h.markup(), /前回の申請|data-club-action="request"/);
 });
+
+test("scoped decisions hide archived approval and verify the exact receipt", async () => {
+  for (const reviewable of [false, true]) for (const approve of [false, true]) {
+    for (const key of ["match", "wrong", null]) {
+      const h = reviewHarness(null);
+      const c = h.context;
+      const pending = { league_id: "club-1", request_id: "r1", requester_display_name: "退会済み", review_key: "match", reviewable };
+      c.clubPathwayState.pendingRequests = [pending];
+      const league = c.window.YosoDataService.league;
+      league.scopedReviews = true;
+      const calls = [];
+      league.reviewJoinRequest = async args => {
+        calls.push({ ...args });
+        return { league_id: "club-1", request_id: "r1", review_key: key, request_status: approve ? "approved" : "rejected" };
+      };
+      assert.equal(h.markup().includes('data-club-approve="true"'), reviewable);
+      assert.ok(h.markup().includes('data-club-approve="false"'));
+      await h.review(approve);
+      const expected = { requestId: "r1", leagueId: "club-1", reviewKey: "match", approve };
+      assert.deepEqual(calls, reviewable || !approve ? [expected] : []);
+      assert.equal(/承認しました|拒否しました/.test(h.markup()), (reviewable || !approve) && key === "match");
+    }
+  }
+});

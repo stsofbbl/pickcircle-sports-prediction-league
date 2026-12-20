@@ -3209,7 +3209,7 @@ function clubPathwayMarkup({ compact = false } = {}) {
         <div class="club-request-row">
           <div><strong>${escapeHtml(request.requester_display_name || "参加希望者")}</strong><small>${escapeHtml(formatDateTime(request.requested_at))}</small></div>
           <div class="club-request-actions">
-            <button class="primary-button small-button" type="button" data-club-action="review" data-club-request-id="${escapeAttr(request.request_id)}" data-club-approve="true" ${buttonDisabled}>承認</button>
+            ${request.reviewable === false ? '<span>承認不可</span>' : `<button class="primary-button small-button" type="button" data-club-action="review" data-club-request-id="${escapeAttr(request.request_id)}" data-club-approve="true" ${buttonDisabled}>承認</button>`}
             <button class="ghost-button small-button" type="button" data-club-action="review" data-club-request-id="${escapeAttr(request.request_id)}" data-club-approve="false" ${buttonDisabled}>拒否</button>
           </div>
         </div>`).join("")}
@@ -3674,16 +3674,28 @@ async function handleClubPathwayAction(button) {
       const club = activeClubRecord();
       const requestId = button.dataset.clubRequestId;
       const pending = activeClubReviews().find((item) => item.request_id === requestId);
-      if (!requestId || !pending?.requester_id
-          || !["true", "false"].includes(button.dataset.clubApprove)) {
+      const scoped = league?.scopedReviews === true;
+      const approved = button.dataset.clubApprove === "true";
+      const identity = scoped ? pending?.review_key : pending?.requester_id;
+      if (!requestId || !identity || !["true", "false"].includes(button.dataset.clubApprove)
+          || (scoped && (typeof pending.reviewable !== "boolean" || (approved && !pending.reviewable)))) {
         throw new Error("承認対象を確認できません。再読み込みしてください。");
       }
-      const approved = button.dataset.clubApprove === "true";
-      const result = await league?.reviewJoinRequest?.({ requestId, approve: approved });
+      const args = { requestId, approve: approved };
+      if (scoped) Object.assign(args, { leagueId: club.league_id, reviewKey: identity });
+      let result;
+      try {
+        result = await league?.reviewJoinRequest?.(args);
+      } catch (error) {
+        if (!scoped) throw error;
+        // A lost response may follow a committed decision. Never retry it.
+        result = null;
+      }
       if (!actionCurrent() || activeClubRecord()?.league_id !== club.league_id) return;
       if (result?.request_id !== requestId || result.league_id !== club.league_id
-          || result.requester_id !== pending.requester_id
+          || (scoped ? result.review_key : result.requester_id) !== identity
           || result.request_status !== (approved ? "approved" : "rejected")) {
+        if (scoped) pathway.pendingRequests = pathway.pendingRequests.filter(item => item !== pending);
         throw new Error("審査結果を確認できませんでした。再読み込みして申請状況を確認してください。");
       }
       clubPathwayState.message = approved ? "加入申請を承認しました。" : "加入申請を拒否しました。";

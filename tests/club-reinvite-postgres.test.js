@@ -12,7 +12,8 @@ const apply = "CREATE TEMP TABLE club_reinvite_fixture() ON COMMIT DROP;\n" + pr
 
 function installLinkedAccounts(sql) {
   installClubFixture(sql);
-  sql(`INSERT INTO auth.users(id) SELECT id FROM public.profiles;
+  sql(`ALTER TABLE public.players ADD COLUMN display_name text;
+    INSERT INTO auth.users(id) SELECT id FROM public.profiles;
     UPDATE public.profiles SET auth_user_id=id;`);
 }
 
@@ -409,4 +410,114 @@ test("declining one club blocks only that invitation path for exactly 168 hours"
   assert.equal(actor(db, member, "SELECT league_id FROM public.list_my_clubs()"), other);
   assert.equal(actor(db, owner, pending), "");
   expectFailure(db, owner, issue(first));
+});
+
+const queue = `SELECT coalesce(jsonb_agg(q),'[]') FROM public.club_review_queue('${club}') q`;
+const decide = (row, approve) => `SELECT to_jsonb(d) FROM public.decide_club_request(
+  '${row.league_id}','${row.request_id}','${row.review_key}',${approve}) d`;
+
+test("pending review keys follow the application, never the account", async t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  const { sql, restoreCopy, openSession } = disposableDatabase(t);
+  installLinkedAccounts(sql);
+  const db = restoreCopy(copyName);
+  const existing = actor(db, member, request);
+  db("BEGIN;\n" + apply + "\nCOMMIT;");
+  const list = () => JSON.parse(actor(db, owner, queue));
+  const [first] = list();
+  assert.equal(first.request_id, existing);
+  assert.equal(first.reviewable, true);
+  assert.notEqual(first.review_key, member);
+  assert.deepEqual(Object.keys(first).sort(),
+    ["league_id", "request_id", "requested_at", "requester_display_name", "review_key", "reviewable"]);
+  expectFailure(db, owner, "SELECT * FROM reinvite.review_keys");
+  expectFailure(db, visitor, queue);
+  expectFailure(db, member, decide(first, true));
+  db(`BEGIN; SET LOCAL ROLE anon; ${failingStatement(queue, "42501")}; ROLLBACK;`);
+  const secondId = actor(db, visitor, request);
+  const second = list().find(row => row.request_id === secondId);
+  assert.notEqual(second.review_key, first.review_key);
+  assert.equal(db(`BEGIN;
+    DELETE FROM public.league_join_requests WHERE id='${secondId}';
+    SELECT review_key FROM reinvite.review_keys;
+    ROLLBACK;`), first.review_key);
+  assert.deepEqual(list().find(row => row.request_id === secondId), second);
+  expectFailure(db, owner, decide({ ...first, review_key: second.review_key }, true));
+  expectFailure(db, owner, decide({ ...first, league_id: id(77) }, true));
+  expectFailure(db, owner, decide(first, null));
+  assert.equal(actor(db, owner, review(secondId, false)), "rejected");
+  const count = () => db("SELECT count(*) FROM reinvite.review_keys;");
+  assert.equal(count(), "1");
+  assert.deepEqual(list(), [first]);
+  const result = JSON.parse(await race(db, openSession, owner, decide(first, true), "42501"));
+  assert.deepEqual(result, { request_id: existing, league_id: club, review_key: first.review_key, request_status: "approved" });
+  assert.equal(count(), "0");
+  actor(db, owner, remove(member));
+  const invitation = actor(db, owner, issue(existing));
+  const successor = actor(db, member, accept(invitation));
+  const [next] = list();
+  assert.equal(next.request_id, successor);
+  assert.notEqual(next.review_key, first.review_key);
+  expectFailure(db, owner, decide(first, true));
+  expectFailure(db, owner, decide({ ...next, review_key: first.review_key }, true));
+  db(`DELETE FROM auth.users WHERE id='${member}';`);
+  expectFailure(db, owner, decide(next, true));
+  assert.deepEqual(list(), [{ ...next, reviewable: false, requester_display_name: "退会済み" }]);
+  assert.equal(JSON.parse(actor(db, owner, decide(next, false))).request_status, "rejected");
+  assert.equal(count(), "0");
+  assert.equal(actor(db, member, membership), "");
+});
+
+test("mobile review uses scoped SQL without exposing the applicant ID", async t => {
+  const chrome = process.env.CHROME_BIN || ["google-chrome", "chromium", "chromium-browser"]
+    .find(name => spawnSync(name, ["--version"]).status === 0);
+  if ((!chrome || !available) && !process.env.GITHUB_ACTIONS) return t.skip("Chrome or PostgreSQL unavailable");
+  assert.ok(chrome && available);
+  const { browse } = require("./support/club-browser.cjs");
+  for (const [mode, width] of [["active", 320], ["archived", 390], ["lost", 430], ["deleted-late", 320]]) {
+    await t.test(mode, async child => {
+      const { sql, restoreCopy } = disposableDatabase(child);
+      installLinkedAccounts(sql);
+      const db = restoreCopy(copyName);
+      db("BEGIN;\n" + apply + "\nCOMMIT;");
+      const archive = `DELETE FROM auth.users WHERE id='${member}';`;
+      // A display name must not control admission.
+      db(`UPDATE public.profiles SET display_name='退会済み' WHERE id='${member}';`);
+      const pendingId = actor(db, member, request);
+      const archived = mode === "archived";
+      if (archived) db(archive);
+      const [row] = JSON.parse(actor(db, owner, queue));
+      const approve = !archived;
+      const user = { id: owner, displayName: "Owner", clubRole: "owner" };
+      const uncertain = mode === "lost" || mode === "deleted-late";
+      let attempts = 0;
+      await browse(chrome, { user, owner: true, scoped: true, archived, approve, uncertain, width, clubName: "Test" }, (name, args) => {
+        if (name === "list_my_clubs" || name === "list_my_club_join_requests") {
+          return { data: JSON.parse(actor(db, owner, `SELECT coalesce(json_agg(r),'[]') FROM public.${name}() r`)) };
+        }
+        if (name === "club_review_queue") {
+          assert.deepEqual(args, { p_league_id: club });
+          const data = JSON.parse(actor(db, owner, queue));
+          assert.ok(data.every(item => !("requester_id" in item)));
+          return { data };
+        }
+        assert.equal(name, "decide_club_request");
+        assert.deepEqual(args, { p_league_id: club, p_request_id: pendingId, p_review_key: row.review_key, p_approve: approve });
+        assert.equal(++attempts, 1);
+        if (mode === "deleted-late") {
+          db(archive);
+          expectFailure(db, owner, decide(row, true));
+        } else {
+          const receipt = JSON.parse(actor(db, owner, decide(row, approve)));
+          assert.ok(!("requester_id" in receipt));
+          if (!uncertain) return { data: [receipt] };
+        }
+        return { error: { message: "internal-detail" } };
+      });
+      assert.equal(attempts, 1);
+      const expected = mode === "deleted-late" ? "pending" : archived ? "rejected" : "approved";
+      assert.equal(db(`SELECT status FROM public.league_join_requests WHERE id='${pendingId}';`), expected);
+      assert.equal(actor(db, member, membership), expected === "approved" ? "member" : "");
+    });
+  }
 });

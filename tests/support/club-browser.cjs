@@ -11,7 +11,7 @@ const id = (n) => "00000000-0000-0000-0000-" + String(n).padStart(12, "0");
 const clubId = id(10);
 
 // Runs inside the fixture page, after data-service.js and before app.js.
-function installScenario({ user, owner, approve, loseResponse, width, clubName }) {
+function installScenario({ user, owner, approve, loseResponse, width, clubName, scoped, archived, uncertain }) {
   const errors = [];
   window.addEventListener("error", (e) => errors.push(e.message));
   window.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
@@ -63,9 +63,22 @@ function installScenario({ user, owner, approve, loseResponse, width, clubName }
       if (owner) {
         await waitFor(() => button("review"), "pending request");
         checkPanel("review");
+        if (scoped) {
+          const panel = document.querySelector("#settings [data-club-pathway-host]");
+          const [row] = clubPathwayState.pendingRequests;
+          check(row.reviewable === !archived && !("requester_id" in row), "unexpected review contract");
+          check(!document.body.innerHTML.includes(row.review_key), "review key in markup");
+          check(!!panel.querySelector('[data-club-approve="true"]') === !archived, "approval visibility");
+          check(panel.innerText.includes("承認不可") === archived, "archived account status");
+        }
         press(document.querySelector('#settings [data-club-approve="' + approve + '"]'));
         await waitFor(() => !clubPathwayState.busy && !button("review"), "review completion");
-        check(clubPathwayState.message.includes(approve ? "承認しました" : "拒否しました"), "review outcome");
+        if (uncertain) {
+          check(clubPathwayState.message.includes("審査結果を確認できません"), "missing reload guidance");
+          check(!document.body.innerText.includes("internal-detail"), "raw error displayed");
+        } else {
+          check(clubPathwayState.message.includes(approve ? "承認しました" : "拒否しました"), "review outcome");
+        }
       } else {
         await waitFor(() => button("lookup-invite"), "invitation");
         check(!button("request"), "unconfirmed invitation");
@@ -119,7 +132,13 @@ function clubAppRoutes(scenario, setup) {
   routes.set("/club", index);
   for (const [, file] of index.matchAll(/<script src="\.\/((?:js\/)?[\w-]+\.js)(?:\?[^"]*)?"/g)) {
     let script = file.endsWith("config.js") ? "" : read(file);
-    if (file === "js/data-service.js") script += "\n;" + setup;
+    if (file === "js/data-service.js") {
+      if (scenario.scoped) {
+        assert.ok(script.includes("const scopedReviews = false;"));
+        script = script.replace("const scopedReviews = false;", "const scopedReviews = true;");
+      }
+      script += "\n;" + setup;
+    }
     routes.set("/" + file, script);
   }
   routes.set("/styles.css", read("styles.css"));
@@ -239,4 +258,4 @@ async function verifyClubDecision({ chrome, sql, approve, loseResponse, width })
   assert.ok(reviewed);
 }
 
-module.exports = { verifyClubDecision, browseFixture, clubAppRoutes };
+module.exports = { verifyClubDecision, browse, browseFixture, clubAppRoutes };

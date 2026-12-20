@@ -688,11 +688,43 @@
     return (await clubRpc("list_my_clubs")) || [];
   }
 
+  // Only enabled in the isolated club browser fixture. No fallback to an
+  // account-based decision if the scoped review endpoints are unavailable.
+  const scopedReviews = false;
+  const isReviewUuid = value => typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
+
   async function listPendingClubJoinRequests({ leagueId } = {}) {
+    if (scopedReviews) {
+      try {
+        if (!isReviewUuid(leagueId)) throw new Error();
+        const rows = await clubRpc("club_review_queue", { p_league_id: leagueId });
+        const seen = new Set();
+        const keys = new Set();
+        return rows.map(row => {
+          if (row.league_id !== leagueId || !isReviewUuid(row.request_id) || !isReviewUuid(row.review_key)
+              || typeof row.reviewable !== "boolean" || seen.has(row.request_id) || keys.has(row.review_key)) throw new Error();
+          keys.add(row.review_key);
+          seen.add(row.request_id);
+          const { request_id, requested_at, review_key, reviewable } = row;
+          return { request_id, requested_at, review_key, reviewable,
+            requester_display_name: reviewable ? row.requester_display_name : "退会済み" };
+        });
+      } catch {
+        throw new Error("加入申請を取得できませんでした。再読み込みしてください。");
+      }
+    }
     return (await clubRpc("list_pending_club_join_requests", { p_league_id: String(leagueId || "").trim() })) || [];
   }
 
-  async function reviewClubJoinRequest({ requestId, approve } = {}) {
+  async function reviewClubJoinRequest({ requestId, approve, leagueId, reviewKey } = {}) {
+    if (scopedReviews) {
+      if (!isReviewUuid(requestId) || !isReviewUuid(reviewKey) || !isReviewUuid(leagueId)
+          || typeof approve !== "boolean") return null;
+      const receipts = await clubRpc("decide_club_request", {
+        p_league_id: leagueId, p_request_id: requestId, p_review_key: reviewKey, p_approve: approve,
+      });
+      return Array.isArray(receipts) && receipts.length === 1 ? receipts[0] : null;
+    }
     const rows = await clubRpc("review_club_join_request", {
       p_request_id: String(requestId || "").trim(),
       p_approve: Boolean(approve),
@@ -1588,6 +1620,7 @@
       requestJoin: requestClubJoin,
       listMyJoinRequests: listMyClubJoinRequests,
       listMyClubs,
+      scopedReviews,
       listPendingJoinRequests: listPendingClubJoinRequests,
       reviewJoinRequest: reviewClubJoinRequest,
       renameClub,

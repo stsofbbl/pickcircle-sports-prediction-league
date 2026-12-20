@@ -47,6 +47,70 @@ END $$;
 CREATE TRIGGER require_recipient BEFORE INSERT OR UPDATE OF status ON public.league_join_requests
   FOR EACH ROW WHEN (NEW.status IN ('pending','approved')) EXECUTE FUNCTION reinvite.require_recipient();
 
+-- Correlate only a pending application. The key is not an authorization
+-- credential. Closing a request through either review path removes it.
+CREATE TABLE reinvite.review_keys (
+  request_id uuid PRIMARY KEY REFERENCES public.league_join_requests(id) ON DELETE CASCADE,
+  league_id uuid NOT NULL,
+  requester_id uuid NOT NULL,
+  review_key uuid NOT NULL UNIQUE DEFAULT gen_random_uuid()
+);
+ALTER TABLE reinvite.review_keys ENABLE ROW LEVEL SECURITY;
+REVOKE ALL ON reinvite.review_keys FROM PUBLIC,anon,authenticated;
+INSERT INTO reinvite.review_keys(request_id,league_id,requester_id)
+  SELECT id,league_id,requester_id FROM public.league_join_requests WHERE status='pending';
+
+CREATE FUNCTION reinvite.sync_review_key() RETURNS trigger
+LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+  IF TG_OP='UPDATE' THEN
+    DELETE FROM reinvite.review_keys WHERE request_id=OLD.id;
+  END IF;
+  IF NEW.status='pending' THEN
+    INSERT INTO reinvite.review_keys(request_id,league_id,requester_id)
+      VALUES(NEW.id,NEW.league_id,NEW.requester_id);
+  END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER sync_review_key AFTER INSERT OR UPDATE OF league_id,requester_id,status
+  ON public.league_join_requests FOR EACH ROW EXECUTE FUNCTION reinvite.sync_review_key();
+
+CREATE FUNCTION public.club_review_queue(p_league_id uuid)
+RETURNS TABLE(request_id uuid,league_id uuid,requester_display_name text,requested_at timestamptz,
+  review_key uuid,reviewable boolean)
+LANGUAGE plpgsql STABLE SECURITY DEFINER SET search_path='' AS $$
+BEGIN
+  IF public.is_league_admin(p_league_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'unavailable' USING ERRCODE='42501';
+  END IF;
+  RETURN QUERY SELECT r.id,r.league_id,CASE WHEN p.id IS NULL THEN '退会済み' ELSE p.display_name END,
+    r.requested_at,k.review_key,p.id IS NOT NULL
+    FROM public.league_join_requests r JOIN reinvite.review_keys k
+      ON k.request_id=r.id AND k.league_id=r.league_id AND k.requester_id=r.requester_id
+    LEFT JOIN reinvite.recipients p ON p.id=r.requester_id
+    WHERE r.league_id=p_league_id AND r.status='pending' ORDER BY r.requested_at,r.id;
+END $$;
+
+CREATE FUNCTION public.decide_club_request(p_league_id uuid,p_request_id uuid,p_review_key uuid,p_approve boolean)
+RETURNS TABLE(request_id uuid,league_id uuid,review_key uuid,request_status text)
+LANGUAGE plpgsql SECURITY DEFINER SET search_path='' AS $$
+BEGIN
+  IF p_approve IS NULL OR public.is_league_admin(p_league_id) IS NOT TRUE THEN
+    RAISE EXCEPTION 'unavailable' USING ERRCODE='42501';
+  END IF;
+  PERFORM 1 FROM public.league_join_requests r JOIN reinvite.review_keys k
+    ON k.request_id=r.id AND k.league_id=r.league_id AND k.requester_id=r.requester_id
+    WHERE r.id=p_request_id AND r.league_id=p_league_id AND r.status='pending'
+      AND k.review_key=p_review_key FOR UPDATE OF r;
+  IF NOT FOUND THEN RAISE EXCEPTION 'unavailable' USING ERRCODE='42501'; END IF;
+  RETURN QUERY SELECT d.request_id,d.league_id,p_review_key,d.request_status
+    FROM public.review_club_join_request(p_request_id,p_approve) d;
+END $$;
+REVOKE ALL ON FUNCTION public.club_review_queue(uuid),public.decide_club_request(uuid,uuid,uuid,boolean)
+  FROM PUBLIC,anon,authenticated;
+GRANT EXECUTE ON FUNCTION public.club_review_queue(uuid),public.decide_club_request(uuid,uuid,uuid,boolean)
+  TO authenticated;
+
 -- Only selectable decisions, scoped to one owned club. Do not return
 -- account IDs, contact details or a reason for an omitted candidate.
 CREATE FUNCTION reinvite.candidates(club uuid)
