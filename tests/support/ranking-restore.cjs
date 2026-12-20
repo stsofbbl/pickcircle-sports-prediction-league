@@ -1,6 +1,7 @@
 // Synthetic #62 -> #58 -> #60 rehearsal only. No production credentials or role dumps.
 const assert = require("node:assert/strict");
 const { disposableDatabase } = require("./postgres.cjs");
+const { verifyPagesRestore } = require("./ranking-pages.cjs");
 
 const club = "00000000-0000-0000-0000-000000000010";
 const cup = "b0000000-0000-4000-8000-000000000099";
@@ -79,7 +80,21 @@ function restoreWithRoles(t, source) {
   return target.sql;
 }
 
-function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate }) {
+function verifyPageAccess(sql) {
+  const accepting = (user, onlyMissing) => JSON.parse(asUser(sql, user,
+    `SELECT public.ranking_v1_api_accepting('${club}',auth.uid(),NULL,NULL,${onlyMissing});`)).events;
+  const more = (user) => JSON.parse(asUser(sql, user,
+    `SELECT public.ranking_v1_api_more('${club}',auth.uid(),'0');`)).events;
+  for (const user of [1, 2]) {
+    assert.ok(more(user).some((event) => event.id === cup));
+    assert.equal(accepting(user, false).find((event) => event.id === cup)?.submitted, true);
+    assert.equal(accepting(user, true).some((event) => event.id === cup), false);
+  }
+  assert.throws(() => more(3), /ranking scope denied/);
+  assert.throws(() => accepting(3, true), /ranking scope denied/);
+}
+
+async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate }) {
   const { sql } = source;
   verifyGate(sql);
   submitPicks(sql, inputs);
@@ -101,6 +116,12 @@ function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate }) {
   assert.throws(() => finalize(restored, revision, picks[1]), /already finalized with different review or result/);
   assert.deepEqual(digest(restored), before);
   assert.deepEqual(digest(sql), before);
+  await t.test("catalog RPCs reject drift and preserve submissions across restore and removal", (t) => {
+    verifyPagesRestore(sql, {
+      restore: () => restoreWithRoles(t, source), verifyGate, digest, verifyAccess: verifyPageAccess,
+    });
+    verifyVisibility(sql);
+  });
 }
 
 module.exports = { verifyRankingRestore };

@@ -226,10 +226,19 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
       ? [read(path), read("tests/sql/fixtures/ranking-v1-production-membership.sql")] : [read(path)]);
     sql(["BEGIN;", ...install, "COMMIT;"].join("\n"));
     assert.equal(dataDigest(sql), initialData);
-    const verifyGate = (run) => {
+    const verifyGate = (run, { withPages = false } = {}) => {
       const checks = Object.entries(inspect(run, gate));
       assert.equal(checks.length, 8);
-      for (const [category, check] of checks) assert.equal(check.ok, true, category);
+      for (const [category, check] of checks) {
+        // The pinned release must still reject the two extra RPCs. Only
+        // inventory may fail, with precisely the expected 26 + 2 functions.
+        if (withPages && category === "function_inventory") {
+          assert.deepEqual(check, { ok: false, observed: "28" });
+        } else {
+          assert.equal(check.ok, true, category);
+        }
+      }
+      assert.ok(checks.some(([category]) => category === "function_inventory"));
       run(["BEGIN;", conflicts("PT409"), "ROLLBACK;"].join("\n"));
     };
     await t.test("isolated catalog pages cover all member events and roll back", () => {
@@ -238,7 +247,7 @@ test("restored ranking rehearsal distinguishes the four #58 additions from unexp
       verifyGate(sql);
       assert.equal(dataDigest(sql), initialData);
     });
-    verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate });
+    await verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate });
     assert.equal(dataDigest(original), initialData);
     assert.equal(original("SELECT to_regnamespace('ranking_v1_private') IS NULL;"), "t");
   });
