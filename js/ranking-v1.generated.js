@@ -195,9 +195,10 @@ function createRankingApi({client,getScope,includeStatus=false}){
         need(data.predictionsPublic&&data.ranking.length===data.publishedPredictions.length,"incomplete final ranking");
       }else need(data.result===null&&data.ranking.length===0,"unexpected ranking result");
     }),
-    save:(prediction,config)=>{
+    save:(prediction,config,expected=null)=>{
       const p=validatePrediction(prediction,config);
-      return call("ranking_v1_api_save",{p_prediction:p},true,data=>{
+      const previous=expected===null?null:validatePrediction(expected,config);
+      return call("ranking_v1_api_checked_save",{p_prediction:p,p_expected:previous},true,data=>{
         const returned=validatePrediction(data.prediction,config);
         need(returned.candidateIds.every((id,i)=>id===p.candidateIds[i]),"ranking save not confirmed");
       });
@@ -346,6 +347,7 @@ function createRankingController({client}){
   function current(s){need(scope===s,"ranking selection changed");}
   function errorKind(error,mutation,acknowledged,attempt){
     if(acknowledged)return "confirmed_reload_failed";
+    if(attempt==="save"&&error?.code==="PT409"&&error.message==="ranking prediction changed")return "prediction_changed";
     if(attempt==="save"&&error?.code==="22023")return "prediction_rejected";
     if(attempt==="save"&&error?.code==="42501"&&error.message==="ranking prediction closed or unauthorized")return "prediction_closed_or_denied";
     if((attempt==="close"||attempt==="save")&&error?.code==="55P03")return "write_lock_conflict";
@@ -479,11 +481,11 @@ function createRankingController({client}){
       return mutate("createDraft",()=>api.createDraft(draft));
     },
     save:async prediction=>{
-      const {config}=requireAction("save");
+      const {config,ownPrediction}=requireAction("save");
       const submitted=validatePrediction(prediction,config);
       return mutate("save",()=>{
         pendingOrder=submitted.candidateIds;
-        return api.save(submitted,config);
+        return api.save(submitted,config,ownPrediction);
       });
     },
     reviewDraft:async()=>{
@@ -652,6 +654,7 @@ const messages={
   write_status_unknown:"保存状態を確認できないため、送信していません。再取得してください。",
   writes_paused:"保存を一時停止しています。今回の変更は保存されませんでした。予想の締切は変わりません。時間をおいて再取得してください。",
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
+  prediction_changed:"提出内容が変わったため、今回の変更は保存されませんでした。「再取得」で最新の予想を確認してください。",
   prediction_rejected:"予想を保存できませんでした。再取得しても解決しない場合は主催者にご相談ください。",
   prediction_closed_or_denied:"今回の予想は保存されませんでした。締切を過ぎたか、提出権限がない可能性があります。「再取得」で提出状況を確認してください。",
   write_lock_conflict:"ほかの処理と重なり、今回の操作は完了しませんでした。少し待って「再取得」で状態を確認してください。",

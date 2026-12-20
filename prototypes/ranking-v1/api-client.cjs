@@ -115,9 +115,10 @@ function createRankingApi({client,getScope,includeStatus=false}){
         need(data.predictionsPublic&&data.ranking.length===data.publishedPredictions.length,"incomplete final ranking");
       }else need(data.result===null&&data.ranking.length===0,"unexpected ranking result");
     }),
-    save:(prediction,config)=>{
+    save:(prediction,config,expected=null)=>{
       const p=validatePrediction(prediction,config);
-      return call("ranking_v1_api_save",{p_prediction:p},true,data=>{
+      const previous=expected===null?null:validatePrediction(expected,config);
+      return call("ranking_v1_api_checked_save",{p_prediction:p,p_expected:previous},true,data=>{
         const returned=validatePrediction(data.prediction,config);
         need(returned.candidateIds.every((id,i)=>id===p.candidateIds[i]),"ranking save not confirmed");
       });

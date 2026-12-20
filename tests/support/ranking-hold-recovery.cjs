@@ -1,5 +1,6 @@
 // Synthetic data only. Only the new cluster accepts a post-backup change.
 const assert = require("node:assert/strict");
+const { verifyCheckedSave } = require("./ranking-checked-save.cjs");
 const { verifyDeadline } = require("./ranking-deadline.cjs");
 const { holding } = require("./ranking-hold-switch.cjs");
 
@@ -51,6 +52,11 @@ async function verifyRecovery(t, source, { actor, script, club, cup, restoreWith
   };
   assert.notDeepEqual(original, changed);
   sql(script("switch"));
+  await t.test("two devices cannot overwrite a concurrent prediction or recreate a removed one", async child => {
+    const beforeRace = history(sql);
+    await verifyCheckedSave(restoreWithRoles(child, source), { actor, club, cup, verifyGate, removeGateSql: remove });
+    assert.equal(history(sql), beforeRace);
+  });
   for (const stop of [true, false]) {
     // psql exits after the statement without a COMMIT or explicit ROLLBACK.
     assert.equal(sql("BEGIN;" + toggle(stop)), stop ? "t" : "f");

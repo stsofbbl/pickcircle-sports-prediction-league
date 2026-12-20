@@ -14,7 +14,7 @@ function harness(){
 }
 test("save sends explicit expected identity and validated prediction only",async()=>{
   const h=harness();await h.api.save(prediction,config);
-  assert.deepEqual(h.calls,[{name:"ranking_v1_api_save",args:{p_league_id:leagueId,p_actor_id:actorId,p_event_id:eventId,p_prediction:prediction}}]);
+  assert.deepEqual(h.calls,[{name:"ranking_v1_api_checked_save",args:{p_league_id:leagueId,p_actor_id:actorId,p_event_id:eventId,p_prediction:prediction,p_expected:null}}]);
   assert.throws(()=>h.api.save({...prediction,score:100},config));assert.equal(h.calls.length,1);
 });
 test("stale response discarded even when event switches away and back",async()=>{
@@ -153,4 +153,15 @@ test("write status is club and account scoped, boolean only, with no event paylo
   h.respond(async()=>({data:{actorId,leagueId,paused:true}}));
   assert.equal((await h.api.writeStatus()).paused,true);
   assert.deepEqual(h.calls.at(-1),{name:"ranking_v1_api_write_status",args:{p_actor_id:actorId,p_league_id:leagueId}});
+});
+
+test("checked save validates the baseline and never falls back to unconditional upsert",async()=>{
+  const h=harness();
+  const prior={version:1,candidateIds:["b","a","d","c"]};
+  assert.throws(()=>h.api.save(prediction,config,{...prior,score:1}));
+  h.respond(()=>({error:{code:"PGRST202",message:"missing candidate RPC"}}));
+  await assert.rejects(h.api.save(prediction,config,prior),e=>e.code==="PGRST202");
+  assert.equal(h.calls.length,1);
+  assert.equal(h.calls[0].name,"ranking_v1_api_checked_save");
+  assert.deepEqual(h.calls[0].args.p_expected,prior);
 });

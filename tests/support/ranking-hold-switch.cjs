@@ -25,6 +25,49 @@ async function holding({ sql, open }, statement, probe, { disconnect = false } =
   }
 }
 
+// Hold each DDL transaction just before commit. Observe both an interrupted
+// deployment and a retry while readers, predictions and schedule updates compete.
+async function verifyGateTraffic(copy, { actor, script, history, save, club }) {
+  const { sql } = copy;
+  const before = history();
+  const sync = schedule("auto_sync_koshien_official_schedule", rows(11).slice(0, 33));
+  const requests = [
+    { kind: "read", statement: actor(1) + `SELECT jsonb_array_length(public.ranking_v1_api_snapshot(
+      '${club}','finalize-case',auth.uid())->'ranking')=2;` },
+    { kind: "save", statement: actor(1) + save },
+    { kind: "sync", statement: `BEGIN; SET LOCAL ROLE service_role; SELECT (${sync}->>'changed')::int=32;` },
+  ];
+  const clients = Array.from({ length: 4 }, () => requests).flat();
+  async function probe(held) {
+    const results = await Promise.allSettled(clients.map(({ statement }) => {
+      const peer = copy.open();
+      peer.input.end((held ? "SET lock_timeout='400ms';" : "") + statement + "ROLLBACK;");
+      return peer.done;
+    }));
+    for (const [index, result] of results.entries()) {
+      const { kind } = clients[index];
+      if (held === "unswitch" || (held === "switch" && kind !== "read")) {
+        assert.equal(result.status, "rejected", kind);
+        assert.match(result.reason.message, /lock timeout/);
+      } else assert.deepEqual(result, { status: "fulfilled", value: "t" }, kind);
+    }
+  }
+  for (const step of ["switch", "unswitch"]) {
+    const ddl = script(step);
+    assert.match(ddl, /COMMIT;\s*$/);
+    for (const disconnect of [true, false]) {
+      await holding(copy, ddl.replace(/COMMIT;\s*$/, "SELECT true;"), () => probe(step), { disconnect });
+      const installed = disconnect ? step === "unswitch" : step === "switch";
+      assert.equal(sql("SELECT count(*) FROM pg_trigger WHERE tgname='hold_ranking';"), installed ? "4" : "0");
+      assert.equal(sql("SELECT to_regclass('ranking_v1_private.write_gate') IS NOT NULL;"), installed ? "t" : "f");
+      await probe(null);
+      checkSchedule(sql, rows(9));
+      assert.equal(sql("SELECT total_score=25 FROM public.scores WHERE event_id='legacy';"), "t");
+      assert.equal(history(), before);
+    }
+  }
+}
+
 async function verifySwitch(copy, { actor, script, history, save, club, cup, changePick, expected, writes, submitBoth }) {
   const { sql } = copy;
   const timed = (statement) => sql("SET lock_timeout='250ms'; " + statement);
@@ -129,4 +172,4 @@ async function verifySwitch(copy, { actor, script, history, save, club, cup, cha
   assert.equal(standings(), published);
 }
 
-module.exports = { verifySwitch, holding };
+module.exports = { verifySwitch, verifyGateTraffic, holding };

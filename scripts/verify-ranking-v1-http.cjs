@@ -160,7 +160,7 @@ async function main(){
   assert.equal((await mine(m.api)).submitted,false);
   assert.ok(!(await a.api.accepting(null,true)).events.some(e=>e.id===event));
   assert.ok((await m.api.accepting(null,true)).events.some(e=>e.id===event));
-  await Promise.all([a.api.save(first,config),m.api.save(second,config)]);
+  await Promise.all([a.api.save(first,config,first),m.api.save(second,config)]);
   assert.equal((await mine(m.api)).submitted,true);
   await assert.rejects(x.api.accepting(null,true),denied);
   console.log("PASS: own submission flag and unsubmitted results isolated between two accounts");
@@ -174,7 +174,7 @@ async function main(){
   assert.equal(privateView.publishedPredictions.length,0);
   assert.equal((await memberView.save(second)).ownPrediction.candidateIds[0],"b");
   assert.deepEqual(wire.slice(startRead).map(w=>w.path.split("/").at(-1)),
-    ["read","read","write_status","save","read"].map(name=>"ranking_v1_api_"+name));
+    ["read","read","write_status","checked_save","read"].map(name=>"ranking_v1_api_"+name));
   console.log("PASS: five HTTP requests for catalog, detail, pre-save check, save and reload");
   const before=await m.api.snapshot();
   assert.deepEqual(plain(before.ownPrediction),second);
@@ -186,6 +186,8 @@ async function main(){
   await assert.rejects(m.api.review(),denied);
   const raw=await member.client.rpc("ranking_v1_api_save",{p_league_id:club,p_event_id:event,p_actor_id:owner.uid,p_prediction:first});
   assert.equal(raw.error?.code,"42501");
+  const wrongActor=await member.client.rpc("ranking_v1_api_checked_save",{p_league_id:club,p_event_id:event,p_actor_id:owner.uid,p_prediction:first,p_expected:second});
+  assert.equal(wrongActor.error?.code,"42501");
   const refreshed=ok(await member.client.auth.refreshSession());
   assert.equal(refreshed.user.id,member.uid);
   // Another SDK instance reconstructs the persisted real session.
@@ -202,7 +204,7 @@ async function main(){
   const wait=Math.max(0,Date.parse(input.deadline)-Date.now()+500);
   assert.ok(wait<=40500);await new Promise(resolve=>setTimeout(resolve,wait));
   assert.equal((await m2.api.snapshot()).predictionsPublic,true);
-  await assert.rejects(m2.api.save(first,config),denied);
+  await assert.rejects(m2.api.save(first,config,second),denied);
   assert.ok(!(await m2.api.accepting()).events.some(e=>e.id===event));
   console.log("PASS: accepting catalog excludes drafts and expired events before manual close");
   assert.equal((await a.api.close()).status,"resultWait");
@@ -246,7 +248,7 @@ async function main(){
   ok(await resumed.auth.signOut());
   await assert.rejects(m2.api.snapshot());
   const rpcNames=new Set(wire.filter(w=>w.path.startsWith("/rest/v1/rpc/ranking_v1_api_")).map(w=>w.path.split("/").at(-1)));
-  assert.equal(rpcNames.size,14);
-  console.log("PASS: real GoTrue login + SDK + PostgREST, 14 RPCs including write status and accepting catalog, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
+  assert.equal(rpcNames.size,15);
+  console.log("PASS: real GoTrue login + SDK + PostgREST, 15 RPCs including write status and accepting catalog, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

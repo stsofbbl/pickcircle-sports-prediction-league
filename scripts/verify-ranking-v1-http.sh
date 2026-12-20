@@ -45,6 +45,7 @@ SQL
 sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-v1-pages-candidate.sql
 sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-hold-status.sql
 sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-v1-pages-read.sql
+sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-v1-checked-save.sql
 fingerprint() {
  sudo -u postgres psql -X -qAt -v ON_ERROR_STOP=1 -d "$db" -c "SELECT md5(jsonb_build_array((SELECT to_jsonb(e) FROM public.events e WHERE id='legacy'),(SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM public.predictions p WHERE event_id='legacy'),(SELECT to_jsonb(r) FROM public.results r WHERE event_id='legacy'),(SELECT jsonb_agg(to_jsonb(s) ORDER BY player_id) FROM public.scores s WHERE event_id='legacy'))::text)"
 }

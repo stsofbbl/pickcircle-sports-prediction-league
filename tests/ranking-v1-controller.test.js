@@ -64,7 +64,7 @@ test("save is server-confirmed then reloaded, no automatic retry",async()=>{
   const view=await h.controller.save(pick);
   assert.deepEqual(view.ownPrediction,pick);
   assert.equal(h.controller.getState().notice,"server_acknowledged_and_reloaded");
-  assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read","ranking_v1_api_save","ranking_v1_api_read"]);
+  assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read","ranking_v1_api_checked_save","ranking_v1_api_read"]);
 });
 test("acknowledged save plus failed reload is not reported as unsaved or success view",async()=>{
   const h=harness();await h.controller.refresh();
@@ -144,7 +144,7 @@ test("a full event reports a rejected new submission without retrying",async()=>
  h.respond(async()=>({error:{code:"PT409",message:"ranking prediction capacity reached"}}));
  await assert.rejects(h.controller.save(pick));
  assert.equal(h.controller.getState().error,"prediction_capacity_reached");
- assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read","ranking_v1_api_save"]);
+ assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read","ranking_v1_api_checked_save"]);
 });
 
 test("only a matching rejected write reports a pause, with no automatic retry",async()=>{
@@ -156,7 +156,7 @@ test("only a matching rejected write reports a pause, with no automatic retry",a
   await assert.rejects(h.controller.save(pick));
   assert.equal(h.controller.getState().error,expected);
   assert.equal(h.controller.getState().view,null);
-  assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read","ranking_v1_api_save"]);
+  assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_read","ranking_v1_api_checked_save"]);
  }
  const h=harness();await h.controller.refresh();
  h.respond(async name=>name.endsWith("_save")?{data:{actorId,leagueId,eventId,prediction:pick}}:{error:paused});
@@ -236,7 +236,7 @@ test("catalog, detail and save use five requests including a fresh pre-save chec
       return {data:{...base,paused:false,ownPrediction:wire.length===5?pick:null}};
     }
     if(name==="ranking_v1_api_write_status")return {data:{actorId,leagueId,paused:false}};
-    assert.equal(name,"ranking_v1_api_save");
+    assert.equal(name,"ranking_v1_api_checked_save");
     return {data:{actorId,leagueId,eventId,prediction:args.p_prediction}};
   }}});
   controller.select({actorId,leagueId});
@@ -244,7 +244,7 @@ test("catalog, detail and save use five requests including a fresh pre-save chec
   controller.select({actorId,leagueId,eventId});
   await controller.refresh();
   assert.deepEqual((await controller.save(pick)).ownPrediction,pick);
-  assert.deepEqual(wire.map(([name,view])=>view||name),["list","snapshot","ranking_v1_api_write_status","ranking_v1_api_save","snapshot"]);
+  assert.deepEqual(wire.map(([name,view])=>view||name),["list","snapshot","ranking_v1_api_write_status","ranking_v1_api_checked_save","snapshot"]);
 });
 
 test("failed draft lookup checks membership separately and never reuses prior write permission",async()=>{
@@ -448,4 +448,31 @@ test("an empty provisional read remains unresolved until a submission appears or
   assert.equal(h.controller.getState().notice,"prediction_absent_after_close");
   await h.controller.refresh();
   assert.equal(h.controller.getState().notice,null);
+});
+
+test("two edited forms cannot silently replace the first saved order",async()=>{
+  const initial={...base,ownPrediction:pick};
+  const a=harness(initial),b=harness(initial);
+  await Promise.all([a.controller.refresh(),b.controller.refresh()]);
+  let current=pick;
+  const submit=(name,args)=>{
+    if(name.endsWith("_save")){
+      if(name==="ranking_v1_api_checked_save"&&JSON.stringify(args.p_expected?.candidateIds)!==JSON.stringify(current?.candidateIds)){
+        return {error:{code:"PT409",message:"ranking prediction changed"}};
+      }
+      current=args.p_prediction;
+      return {data:{actorId,leagueId,eventId,prediction:current}};
+    }
+    return {data:{...base,ownPrediction:current}};
+  };
+  a.respond(submit);b.respond(submit);
+  const third={version:1,candidateIds:["d","a","b","c"]};
+  await a.controller.save(other);
+  await assert.rejects(b.controller.save(third),e=>e.code==="PT409");
+  assert.equal(b.controller.getState().error,"prediction_changed");
+  assert.equal(b.controller.getState().view,null);
+  assert.deepEqual((await b.controller.refresh()).ownPrediction,other);
+  assert.equal(b.calls.filter(c=>c.name.endsWith("_save")).length,1);
+  assert.deepEqual((await b.controller.save(third)).ownPrediction,third);
+  assert.deepEqual(b.calls.filter(c=>c.name.endsWith("_save")).map(c=>c.args.p_expected),[pick,other]);
 });

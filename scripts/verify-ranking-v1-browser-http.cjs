@@ -160,6 +160,12 @@ window.fixture={
   await action("save",()=>root.textContent.includes("保存結果を確認できません")&&!button("save"));
   return true;
  },
+ async conflictSave(ids){
+  fill("own",ids);
+  await action("save",()=>root.textContent.includes("提出内容が変わったため")&&!button("save"));
+  check(!root.textContent.includes("Browser team")&&!root.textContent.includes("保存応答・再取得"),"stale save displayed as successful");
+  return true;
+ },
  async verifyOrder(text,ids){
   await window.fixture.refresh(text);
   check(ids.every((id,i)=>root.querySelector('[data-pick="own-'+i+'"]').value===id),"wrong order after reload");
@@ -199,7 +205,7 @@ const server=http.createServer(async(req,res)=>{
   for(const key of ["authorization","apikey","content-type","accept","prefer","range","x-client-info","x-supabase-api-version","accept-profile","content-profile"])if(req.headers[key])headers[key]=req.headers[key];
   const isCreate=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_create_draft");
   if(isCreate)createCalls++;
-  const isSave=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_save");
+  const isSave=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_checked_save");
   if(isSave)saveCalls++;
   const upstream=await fetch((auth?authBase:base)+url.pathname.slice(8)+url.search,{method:req.method,headers,...(["GET","HEAD"].includes(req.method)?{}:{body:Buffer.concat(chunks)}),signal:AbortSignal.timeout(10000)});
   if(isSave&&hideSaveResponse&&upstream.ok){
@@ -337,17 +343,22 @@ async function browser(){
   assert.equal(hideSaveResponse,false);
   await m.call("verifyOrder","送信した予想と一致しています",other);
   assert.equal(saveCalls,beforeLoss+1);
+  await second.call("conflictSave",ids);
   await second.call("verifyOrder","取得時の提出内容と同じです",other);
+  assert.equal(saveCalls,beforeLoss+2,"stale initial submission replayed");
   hideSaveResponse=true;
   await m.call("uncertainSave",ids);
   assert.equal(hideSaveResponse,false);
   await second.call("unchangedSave");
+  assert.equal(saveCalls,beforeLoss+3,"unchanged stale form submitted");
+  await second.call("conflictSave",[...ids].reverse());
   await second.call("verifyOrder","取得時の提出内容と同じです",ids);
-  assert.equal(saveCalls,beforeLoss+2,"unchanged stale form submitted");
+  assert.equal(saveCalls,beforeLoss+4,"stale edit replayed");
+  console.log("PASS: two real profiles, stale initial submission and stale edit rejected, latest order retained");
   console.log("PASS: stale unedited form did not replace the other profile's newer submission");
   await second.call("save",other);
   await m.call("verifyOrder","送信した予想と異なります",other);
-  assert.equal(saveCalls,beforeLoss+3);
+  assert.equal(saveCalls,beforeLoss+5);
   console.log("PASS: lost save responses and same member in two profiles, server order verified without replay");
   await m.call("verifyStatus",name,"提出済み");
   console.log("PASS: member catalog refreshed after own save, independent of owner submission");

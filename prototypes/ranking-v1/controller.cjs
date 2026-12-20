@@ -28,6 +28,7 @@ function createRankingController({client}){
   function current(s){need(scope===s,"ranking selection changed");}
   function errorKind(error,mutation,acknowledged,attempt){
     if(acknowledged)return "confirmed_reload_failed";
+    if(attempt==="save"&&error?.code==="PT409"&&error.message==="ranking prediction changed")return "prediction_changed";
     if(attempt==="save"&&error?.code==="22023")return "prediction_rejected";
     if(attempt==="save"&&error?.code==="42501"&&error.message==="ranking prediction closed or unauthorized")return "prediction_closed_or_denied";
     if((attempt==="close"||attempt==="save")&&error?.code==="55P03")return "write_lock_conflict";
@@ -161,11 +162,11 @@ function createRankingController({client}){
       return mutate("createDraft",()=>api.createDraft(draft));
     },
     save:async prediction=>{
-      const {config}=requireAction("save");
+      const {config,ownPrediction}=requireAction("save");
       const submitted=validatePrediction(prediction,config);
       return mutate("save",()=>{
         pendingOrder=submitted.candidateIds;
-        return api.save(submitted,config);
+        return api.save(submitted,config,ownPrediction);
       });
     },
     reviewDraft:async()=>{

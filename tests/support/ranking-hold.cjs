@@ -4,7 +4,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { verifySchedule } = require("./ranking-hold-schedule.cjs");
 const { verifyMembership } = require("./ranking-hold-membership.cjs");
-const { verifySwitch } = require("./ranking-hold-switch.cjs");
+const { verifySwitch, verifyGateTraffic } = require("./ranking-hold-switch.cjs");
 const { verifyRecovery } = require("./ranking-hold-recovery.cjs");
 const database = "ranking_hold_test";
 const script = (name) => fs.readFileSync(path.join(__dirname, "../sql/ranking-hold-" + name + ".sql"), "utf8");
@@ -174,6 +174,10 @@ async function verifyHold(t, source, { club, cup, picks, revision, dataDigest, v
       contend: (statement, transition, begin) => contend(source, sql, statement, "RowExclusiveLock",
         transition, { relation: "results", begin }),
     });
+  });
+  await t.test("installation and removal release all readers and writers after disconnect or commit", async () => {
+    await verifyGateTraffic(copy, { actor, script, history, save: saves[0], club });
+    verifyGate(sql);
   });
   await t.test("a dedicated hold row lets standings and Koshien sync proceed during transitions", async () => {
     await verifySwitch(copy, {
