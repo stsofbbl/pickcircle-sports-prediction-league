@@ -183,6 +183,6 @@ test("club switch assets use fresh production cache keys", () => {
   const index = fs.readFileSync(path.resolve(__dirname, "..", "index.html"), "utf8");
 
   assert.match(index, /styles\.css\?v=20261217-home-wrap/);
-  assert.match(index, /js\/data-service\.js\?v=20261217-existing-save/);
-  assert.match(index, /app\.js\?v=20261217-club-decisions/);
+  assert.match(index, /js\/data-service\.js\?v=20261221-club-review/);
+  assert.match(index, /app\.js\?v=20261221-club-review/);
 });

@@ -697,7 +697,8 @@
       p_request_id: String(requestId || "").trim(),
       p_approve: Boolean(approve),
     });
-    return Array.isArray(rows) ? rows[0] || null : rows;
+    if (!Array.isArray(rows)) return rows;
+    return rows.length === 1 ? rows[0] || null : null;
   }
 
   async function renameClub({ leagueId, name } = {}) {

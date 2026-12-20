@@ -3087,7 +3087,9 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
     return false;
   }
   const pathway = clubPathwayState;
-  const refreshCurrent = () => clubPathwayState === pathway && String(currentAuthUser()?.id || "") === userId;
+  const reviewVersion = pathway.reviewVersion;
+  const refreshCurrent = () => clubPathwayState === pathway && String(currentAuthUser()?.id || "") === userId
+    && pathway.reviewVersion === reviewVersion;
   try {
     const league = window.YosoDataService?.league;
     const clubs = await league?.listMyClubs?.();
@@ -3095,12 +3097,15 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
     if (!validClubMemberships(clubs)) {
       throw new Error("所属クラブを確認できませんでした。");
     }
+    const previousReviews = activeClubReviews();
     pathway.myClubs = clubs;
     pathway.myClubsViewerId = userId;
     const requestedClub = activeClubRecord() || clubs[0];
     if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
     const activeClub = activeClubRecord();
-    pathway.pendingRequests = [];
+    // Keep unrelated rows during a decision, only for the same viewer and club.
+    pathway.pendingRequests = pathway.busy && ["owner", "co_owner", "admin"].includes(activeClub?.membership_role)
+      ? previousReviews.filter(row => row.league_id === activeClub.league_id) : [];
     const [requests, pending] = await Promise.all([
       league?.listMyJoinRequests?.() || [],
       activeClub && ["owner", "co_owner", "admin"].includes(activeClub.membership_role)
@@ -3115,6 +3120,7 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
     pathway.pendingRequests = pending.map((request) => ({ ...request, league_id: activeClub.league_id }));
   } catch (error) {
     if (!refreshCurrent()) return false;
+    pathway.pendingRequests = [];
     clubPathwayState.message = error?.message || "クラブ情報を取得できませんでした。";
     clubPathwayState.messageKind = "error";
     if (renderAfter) renderClubPathways();
@@ -3380,8 +3386,19 @@ async function handleClubPathwayAction(button) {
         throw new Error("承認対象を確認できません。再読み込みしてください。");
       }
       const approved = button.dataset.clubApprove === "true";
-      const result = await league?.reviewJoinRequest?.({ requestId, approve: approved });
+      let result;
+      try {
+        result = await league?.reviewJoinRequest?.({ requestId, approve: approved });
+      } catch {
+        // The decision may have committed before the response was lost.
+        result = null;
+      }
       if (!isCurrent() || activeClubRecord()?.league_id !== club.league_id) return;
+      // Lists started before this decision may still contain the old action.
+      pathway.reviewVersion = (pathway.reviewVersion || 0) + 1;
+      // A concurrent refresh may have replaced the row object.
+      pathway.pendingRequests = pathway.pendingRequests.filter((item) =>
+        item.league_id !== club.league_id || item.request_id !== requestId || item.requester_id !== pending.requester_id);
       if (result?.request_id !== requestId || result.league_id !== club.league_id
           || result.requester_id !== pending.requester_id
           || result.request_status !== (approved ? "approved" : "rejected")) {

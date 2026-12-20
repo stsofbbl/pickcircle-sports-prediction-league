@@ -414,3 +414,78 @@ test("checking blocked history ignores pending requests for other clubs and trac
   assert.match(h.context.clubPathwayState.message, /承認待ち/);
   assert.doesNotMatch(h.markup(), /前回の申請|data-club-action="request"/);
 });
+
+test("an uncertain review hides server details and retires only that application until refresh", async () => {
+  for (const approve of [true, false]) for (const failure of ["offline", "42501", "PGRST202", "wrong-receipt"]) {
+    const h = reviewHarness(null);
+    const state = h.context.clubPathwayState;
+    const league = h.context.window.YosoDataService.league;
+    const [pending] = state.pendingRequests;
+    const other = { ...pending, request_id: "r2", requester_id: "p2" };
+    state.pendingRequests.push(other);
+    let writes = 0;
+    league.reviewJoinRequest = async () => {
+      writes++;
+      // A membership refresh may have rebuilt the same pending row.
+      state.pendingRequests = state.pendingRequests.map(row => ({ ...row }));
+      if (failure === "wrong-receipt") return other;
+      throw Object.assign(Error("internal-fixture-detail"), { code: failure });
+    };
+    await h.review(approve);
+    assert.equal(state.messageKind, "error");
+    assert.match(h.markup(), /再読み込み/);
+    assert.doesNotMatch(h.markup(), /internal-fixture-detail|承認しました|拒否しました|data-club-request-id="r1"/);
+    assert.match(h.markup(), /data-club-request-id="r2"/);
+    await h.review(!approve);
+    assert.equal(writes, 1);
+    league.listPendingJoinRequests = async () => [pending, other];
+    assert.equal(await h.context.refreshClubPathwayData(), true);
+    assert.match(h.markup(), /data-club-request-id="r1"/);
+    assert.equal(writes, 1);
+  }
+});
+
+test("a late review error cannot change another account or club's feedback", async () => {
+  for (const switchAccount of [true, false]) {
+    const h = reviewHarness(null);
+    const c = h.context;
+    c.window.YosoDataService.league.reviewJoinRequest = async () => {
+      if (switchAccount) h.setUser({ id: "other" });
+      else {
+        c.clubPathwayState.myClubs.push({ ...h.club, league_id: "club-2" });
+        c.onlineLeagueId = "club-2";
+      }
+      c.clubPathwayState.message = "new screen";
+      throw Error("internal-fixture-detail");
+    };
+    await h.review(true);
+    assert.equal(c.clubPathwayState.message, "new screen");
+    assert.equal(c.clubPathwayState.pendingRequests.length, 1);
+  }
+});
+
+test("a list started before the review error cannot restore a stale button", async () => {
+  const h = reviewHarness(null);
+  const c = h.context;
+  const league = c.window.YosoDataService.league;
+  const [row] = c.clubPathwayState.pendingRequests;
+  const other = { ...row, request_id: "r2", requester_id: "p2" };
+  c.clubPathwayState.pendingRequests.push(other);
+  let finishList, staleList, writes = 0;
+  league.listPendingJoinRequests = () => new Promise(resolve => { finishList = resolve; });
+  league.reviewJoinRequest = async () => {
+    writes++;
+    staleList = c.refreshClubPathwayData();
+    throw Error("offline");
+  };
+  await h.review(true);
+  finishList([row, other]);
+  await staleList;
+  assert.match(h.markup(), /data-club-request-id="r2"/);
+  assert.doesNotMatch(h.markup(), /data-club-request-id="r1"/);
+  await h.review(false);
+  assert.equal(writes, 1);
+  league.listPendingJoinRequests = async () => [row];
+  assert.equal(await c.refreshClubPathwayData(), true);
+  assert.match(h.markup(), /data-club-request-id="r1"/);
+});

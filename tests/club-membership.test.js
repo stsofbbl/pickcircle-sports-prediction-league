@@ -125,3 +125,13 @@ test("club search rejects fewer than two characters before calling the API", asy
   );
   assert.equal(calls.length, 0);
 });
+
+test("a club review rejects conflicting receipts instead of accepting the first row", async () => {
+  const approved = { request_id: "r1", request_status: "approved" };
+  const rejected = { ...approved, request_status: "rejected" };
+  for (const data of [[], [approved, rejected], [rejected, approved], [approved, approved], [approved]]) {
+    const service = loadService({ rpc: async () => ({ data }) });
+    const result = await service.league.reviewJoinRequest({ requestId: "r1", approve: true });
+    assert.equal(result, data.length === 1 ? approved : null);
+  }
+});
