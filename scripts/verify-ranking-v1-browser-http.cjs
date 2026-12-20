@@ -155,6 +155,16 @@ window.fixture={
   check(!root.textContent.includes("Browser team")&&!root.textContent.includes("保存応答・再取得"),"rejected edit remained visible");
   return true;
  },
+ async uncertainSave(ids){
+  fill("own",ids);
+  await action("save",()=>root.textContent.includes("保存結果を確認できません")&&!button("save"));
+  return true;
+ },
+ async verifyOrder(text,ids){
+  await window.fixture.refresh(text);
+  check(ids.every((id,i)=>root.querySelector('[data-pick="own-'+i+'"]').value===id),"wrong order after reload");
+  return true;
+ },
  async save(ids){fill("own",ids);await action("save",()=>root.textContent.includes("保存応答・再取得"));return true;},
  async refresh(text){await action("refresh",()=>root.textContent.includes(text)&&!!button("refresh")&&!button("refresh").disabled);return root.textContent;},
  async finalize(ids){await action("close",()=>!!button("review-result"));fill("result",ids);await action("review-result",()=>!!button("finalize"));await action("finalize",()=>root.textContent.includes("ランキング"));return root.textContent;},
@@ -166,7 +176,7 @@ window.fixture={
 `;
 const page='<!doctype html><html lang="ja"><meta charset="utf-8"><link rel="stylesheet" href="/style.css">'+section+'<script src="/setup.js"></script><script src="/sdk.js"></script><script src="/client.js"></script><script src="/service.js"></script><script src="/ranking.js"></script><script src="/harness.js"></script></html>';
 const routes={"/":page,"/style.css":read("styles.css"),"/setup.js":setup,"/sdk.js":fs.readFileSync(process.argv[2],"utf8"),"/client.js":read("js/supabase-client.js"),"/service.js":read("js/data-service.js"),"/ranking.js":enabled,"/harness.js":harness};
-let calls=0,saveCalls=0,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
+let calls=0,saveCalls=0,hideSaveResponse=false,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
 const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,"http://127.0.0.1");
@@ -183,8 +193,15 @@ const server=http.createServer(async(req,res)=>{
   for(const key of ["authorization","apikey","content-type","accept","prefer","range","x-client-info","x-supabase-api-version","accept-profile","content-profile"])if(req.headers[key])headers[key]=req.headers[key];
   const isCreate=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_create_draft");
   if(isCreate)createCalls++;
-  if(rest&&url.pathname.endsWith("/rpc/ranking_v1_api_save"))saveCalls++;
+  const isSave=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_save");
+  if(isSave)saveCalls++;
   const upstream=await fetch((auth?authBase:base)+url.pathname.slice(8)+url.search,{method:req.method,headers,...(["GET","HEAD"].includes(req.method)?{}:{body:Buffer.concat(chunks)}),signal:AbortSignal.timeout(10000)});
+  if(isSave&&hideSaveResponse&&upstream.ok){
+   await upstream.arrayBuffer();
+   hideSaveResponse=false;
+   res.writeHead(502,{"Content-Type":"application/json"});
+   res.end(JSON.stringify({message:"fixture lost save response"}));return;
+  }
   if(isCreate&&hideCreateResponse&&upstream.ok){
    // A real committed RPC succeeded; only its local proxy response is replaced.
    hideCreateResponse=false;
@@ -264,9 +281,9 @@ async function browser(){
  try{
   await new Promise(r=>server.listen(0,"127.0.0.1",r));
   const owner=await account("owner","Browser owner"),member=await account("member","Browser member"),outsider=await account("outsider","Browser outsider");
-  for(let i=0;i<3;i++)browsers.push(await browser());
-  const [a,m,x]=browsers;
-  for(const [b,u] of [[a,owner],[m,member],[x,outsider]])await b.call("login",u.email,u.password,u.uid);
+  for(let i=0;i<4;i++)browsers.push(await browser());
+  const [a,m,x,second]=browsers;
+  for(const [b,u] of [[a,owner],[m,member],[x,outsider],[second,member]])await b.call("login",u.email,u.password,u.uid);
   await a.call("enter","大会一覧");await m.call("enter","大会一覧");
   assert.equal(await a.call("canCreate"),true);assert.equal(await m.call("canCreate"),false);
   await x.call("enter","クラブ所属を確認できません");
@@ -306,7 +323,21 @@ async function browser(){
   console.log("PASS: authenticated single-row pause and resume, no automatic save");
   await a.call("save",ids);
   await m.call("verifyStatus",name,"未予想");
-  await m.call("save",other);
+  await second.call("enter",name);
+  await second.call("choose",name);
+  const beforeLoss=saveCalls;
+  hideSaveResponse=true;
+  await m.call("uncertainSave",other);
+  assert.equal(hideSaveResponse,false);
+  await m.call("verifyOrder","送信した予想と一致しています",other);
+  assert.equal(saveCalls,beforeLoss+1);
+  hideSaveResponse=true;
+  await m.call("uncertainSave",ids);
+  assert.equal(hideSaveResponse,false);
+  await second.call("save",other);
+  await m.call("verifyOrder","送信した予想と異なります",other);
+  assert.equal(saveCalls,beforeLoss+3);
+  console.log("PASS: lost save responses and same member in two profiles, server order verified without replay");
   await m.call("verifyStatus",name,"提出済み");
   console.log("PASS: member catalog refreshed after own save, independent of owner submission");
   const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner")&&!privateText.includes("暫定"));
@@ -343,8 +374,8 @@ async function browser(){
   await a.call("pendingDenied",pendingName);
   assert.equal(createCalls,beforeCreate+2,"denied creation retried");
   console.log("PASS: revoked manager loses pending draft display without resubmission");
-  await m.call("membershipDenied");
-  await a.call("leave");await a.call("logout");await m.call("logout");await x.call("logout");
+  await m.call("membershipDenied");await second.call("membershipDenied");
+  await a.call("leave");await a.call("logout");await m.call("logout");await second.call("logout");await x.call("logout");
   console.log("PASS: actual Chrome independent profiles + real GoTrue/SDK/PostgREST, creation/open/save/deadline/finalize/ranking/revocation/logout; "+calls+" local HTTP requests");
  }finally{
   // One cleanup failure must not leave other browsers or the proxy running.

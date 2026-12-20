@@ -23,7 +23,7 @@ const config={version:1,candidates:["a","b","c","d"].map(id=>({id,label:id==="a"
 const pick={version:1,candidateIds:["a","b","c","d"]};
 const scope={actorId,leagueId,eventId};
 let snapshot={...scope,name:"<script>bad</script>",sportType:"baseball",deadline:"2027-01-01T00:00:00Z",config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
-let paused=false,readOnly=false,late=false;
+let lost=false,paused=false,readOnly=false,late=false;
 const writeStatus=args=>({data:{actorId:args.p_actor_id,leagueId:args.p_league_id,paused:readOnly}});
 const pauseError={code:"55000",message:"ranking writes paused",details:"internal-detail"};
 const calls=[];
@@ -34,6 +34,7 @@ const controller=RankingFixture.createRankingController({client:{rpc:async(name,
  if(name.endsWith("_save")){
   if(late)return {error:{code:"42501",message:"ranking prediction closed or unauthorized",details:"internal-detail"}};
   if(paused)return {error:pauseError};
+  if(lost)return {error:{message:"offline"}};
   snapshot={...snapshot,ownPrediction:args.p_prediction};
   return {data:{...scope,prediction:args.p_prediction}};
  }
@@ -124,7 +125,18 @@ function fill(kind){
  late=true;fill("own");action("save").click();await idle();
  check(!action("save")&&!root.querySelector("ol")&&root.textContent.includes("締切を過ぎたか")&&!root.textContent.includes("internal-detail"),"late save guidance");
  check(root.scrollWidth<=root.clientWidth&&action("refresh").getBoundingClientRect().height>=44,"late save mobile layout");
- late=false;
+ late=false;lost=true;
+ for(const [ownPrediction,message] of [[null,"提出済みの予想を確認できません"],[pick,"送信した予想と一致しています"],[{version:1,candidateIds:["b","a","c","d"]},"送信した予想と異なります"]]){
+  await panel.refresh();
+  fill("own");action("save").click();await idle();
+  check(!action("save")&&root.textContent.includes("再送せず再取得"),"ambiguous response failed to clear form");
+  snapshot={...snapshot,ownPrediction};
+  action("refresh").click();await idle();
+  check(root.textContent.includes(message)&&!root.textContent.includes("保存応答・再取得"),"misleading submission status");
+  check(root.querySelector('[data-pick="own-0"]').value===(ownPrediction?.candidateIds[0]||""),"stale local pick displayed");
+  check(root.scrollWidth<=root.clientWidth,"reconciliation notice overflow");
+ }
+ lost=false;
  snapshot={...snapshot,status:"open",canManage:false,canSubmit:false,predictionsPublic:true,ownPrediction:null,publishedPredictions:[]};
  await panel.refresh();
  const hasProvisionalNotice=()=>[...root.querySelectorAll("p")].some(p=>p.textContent.includes("暫定")&&p.textContent.includes("「再取得」を押してください"));
@@ -137,7 +149,7 @@ function fill(kind){
  check(!action("close")&&root.textContent.includes("ほかの処理")&&!root.textContent.includes("internal-detail"),"lock conflict guidance");
  snapshot={...snapshot,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true,publishedPredictions:[]};
  controller.select(scope);await panel.refresh();
- check(calls.filter(c=>c.name.endsWith("_save")).length===3&&calls.filter(c=>c.name.endsWith("_close")).length===1,"conflict caused automatic replay");
+ check(calls.filter(c=>c.name.endsWith("_save")).length===6&&calls.filter(c=>c.name.endsWith("_close")).length===1,"conflict caused automatic replay");
  check(!root.textContent.includes("暫定")&&!action("review-result")&&!action("finalize")&&root.textContent.includes("提出者ゼロ"),"zero submissions allowed futile finalize");
  snapshot={...snapshot,publishedPredictions:Array.from({length:200},(_,i)=>({playerId:"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"),name:"participant "+(i+1),prediction:pick}))};
  controller.select(scope);await panel.refresh();

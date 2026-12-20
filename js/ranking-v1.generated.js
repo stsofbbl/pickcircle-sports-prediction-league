@@ -320,17 +320,19 @@ module.exports={catalogView,snapshotView,deadlineLabel,writeNotice};
 // One operation per scope, no local fallback, no implicit confirmation or retries.
 "use strict";
 const {createRankingApi}=require("./api-client.cjs");
-const {validateResult}=require("./contract.cjs");
+const {validatePrediction,validateResult}=require("./contract.cjs");
 const {catalogView,snapshotView}=require("./view-model.cjs");
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const copy=v=>JSON.parse(JSON.stringify(v));
 function need(ok,message){if(!ok)throw new Error(message);}
 function createRankingController({client}){
   let scope=null,generation=0;
+  // Private to this selection. Never expose, persist or replay the submitted order.
+  let pendingOrder=null;
   const initialState=()=>({writeStatus:"unknown",accessDenied:false,catalog:null,view:null,review:null,busy:null,error:null,notice:null});
   let state=initialState();
   const api=createRankingApi({client,getScope:()=>scope,includeStatus:true});
-  const reset=()=>{state=initialState();};
+  const reset=()=>{state=initialState();pendingOrder=null;};
   function select(next){
     if(next===null){scope=null;generation++;reset();return;}
     need(next&&typeof next.actorId==="string"&&uuid.test(next.actorId)&&typeof next.leagueId==="string"&&uuid.test(next.leagueId),"invalid selection");
@@ -344,6 +346,7 @@ function createRankingController({client}){
   function current(s){need(scope===s,"ranking selection changed");}
   function errorKind(error,mutation,acknowledged,attempt){
     if(acknowledged)return "confirmed_reload_failed";
+    if(attempt==="save"&&error?.code==="22023")return "prediction_rejected";
     if(attempt==="save"&&error?.code==="42501"&&error.message==="ranking prediction closed or unauthorized")return "prediction_closed_or_denied";
     if((attempt==="close"||attempt==="save")&&error?.code==="55P03")return "write_lock_conflict";
     if(mutation&&error?.code==="55000"&&error.message==="ranking writes paused")return "writes_paused";
@@ -404,6 +407,7 @@ function createRankingController({client}){
           if(status==="paused"&&state.view){
             const fresh=await api.snapshot();current(s);
             readOnlyView=snapshotView(fresh,status);
+            reconcile(readOnlyView);
           }
           throw new Error(blocked);
         }
@@ -416,10 +420,11 @@ function createRankingController({client}){
         state.view=readOnlyView;state.catalog=null;state.review=null;
         if(error?.code==="42501"){
           state.writeStatus="unknown";
-          state.accessDenied=true;
+          state.accessDenied=true;pendingOrder=null;
           blocked=null;
         }
         state.error=blocked||errorKind(error,mutation,acknowledged,attempt);
+        if(attempt==="save"&&!acknowledged&&state.error!=="unconfirmed_reload_required")pendingOrder=null;
       }
       throw error;
     }finally{
@@ -428,7 +433,9 @@ function createRankingController({client}){
   }
   async function read(s){
     const raw=await withStatus(s,api.snapshot());current(s);
-    const view=snapshotView(raw,state.writeStatus);state.view=view;return view;
+    const view=snapshotView(raw,state.writeStatus);
+    state.notice=reconcile(view);
+    state.view=view;return view;
   }
   function requireAction(action){
     need(state.view?.actions?.[action]===true,"ranking action unavailable");
@@ -438,11 +445,21 @@ function createRankingController({client}){
     need(state.review?.kind===kind,"explicit review required");
     return state.review;
   }
+  function reconcile({ownPrediction:own,status}){
+    if(!pendingOrder)return null;
+    // A first submission may still be in flight while the event is open.
+    if(!own&&status==="open")return "prediction_missing";
+    const ids=pendingOrder;
+    pendingOrder=null;
+    if(!own)return "prediction_absent_after_close";
+    return ids.every((id,i)=>id===own.candidateIds[i])?"prediction_matches":"prediction_different";
+  }
   async function mutate(name,call){
     return run(name,async(s,ack)=>{
       await call();current(s);ack();
-      const view=await read(s);
-      state.notice="server_acknowledged_and_reloaded";return view;
+      const view=await read(s);current(s);
+      if(!state.notice||(name==="save"&&state.notice==="prediction_matches"))state.notice="server_acknowledged_and_reloaded";
+      return view;
     },{mutation:true});
   }
   return Object.freeze({
@@ -463,8 +480,11 @@ function createRankingController({client}){
     },
     save:async prediction=>{
       const {config}=requireAction("save");
-      const submitted=copy(prediction);
-      return mutate("save",()=>api.save(submitted,config));
+      const submitted=validatePrediction(prediction,config);
+      return mutate("save",()=>{
+        pendingOrder=submitted.candidateIds;
+        return api.save(submitted,config);
+      });
     },
     reviewDraft:async()=>{
       requireAction("edit");
@@ -621,10 +641,18 @@ module.exports={sportLabel,normalizeDraft,multiplierTenths,toJstLocal,fromJstLoc
 "use strict";
 const {deadlineLabel,writeNotice}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
+const notices={
+  server_acknowledged_and_reloaded:"保存応答・再取得を確認しました。",
+  prediction_matches:"現在の提出内容は送信した予想と一致しています。",
+  prediction_different:"現在の提出内容は送信した予想と異なります。「あなたの予想」で現在の順位を確認してください。",
+  prediction_absent_after_close:"受付は終了しました。提出済みの予想はありません。",
+  prediction_missing:"現在、提出済みの予想を確認できません。少し待って「再取得」を押してください。"
+};
 const messages={
   write_status_unknown:"保存状態を確認できないため、送信していません。再取得してください。",
   writes_paused:"保存を一時停止しています。今回の変更は保存されませんでした。予想の締切は変わりません。時間をおいて再取得してください。",
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
+  prediction_rejected:"予想を保存できませんでした。再取得しても解決しない場合は主催者にご相談ください。",
   prediction_closed_or_denied:"今回の予想は保存されませんでした。締切を過ぎたか、提出権限がない可能性があります。「再取得」で提出状況を確認してください。",
   write_lock_conflict:"ほかの処理と重なり、今回の操作は完了しませんでした。少し待って「再取得」で状態を確認してください。",
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
@@ -703,7 +731,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     const epoch=++renderEpoch;
     if(!v||state.review?.kind!=="draft"||editReview?.revision!==state.review.revision||editReview?.eventId!==v.eventId)editReview=null;
     root.replaceChildren();
-    const status=add(root,"p",state.error?messages[state.error]||"再取得してください。":busy?"通信中…":state.notice==="server_acknowledged_and_reloaded"?"保存応答・再取得を確認しました。":"");
+    const status=add(root,"p",state.error?messages[state.error]||"再取得してください。":busy?"通信中…":notices[state.notice]||"");
     status.setAttribute("role","status");
     button(root,"再取得","refresh",()=>controller.refresh(),busy);
     if(!v){add(root,"p","大会情報を取得してください。");return;}

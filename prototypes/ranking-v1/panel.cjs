@@ -2,10 +2,18 @@
 "use strict";
 const {deadlineLabel,writeNotice}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
+const notices={
+  server_acknowledged_and_reloaded:"保存応答・再取得を確認しました。",
+  prediction_matches:"現在の提出内容は送信した予想と一致しています。",
+  prediction_different:"現在の提出内容は送信した予想と異なります。「あなたの予想」で現在の順位を確認してください。",
+  prediction_absent_after_close:"受付は終了しました。提出済みの予想はありません。",
+  prediction_missing:"現在、提出済みの予想を確認できません。少し待って「再取得」を押してください。"
+};
 const messages={
   write_status_unknown:"保存状態を確認できないため、送信していません。再取得してください。",
   writes_paused:"保存を一時停止しています。今回の変更は保存されませんでした。予想の締切は変わりません。時間をおいて再取得してください。",
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
+  prediction_rejected:"予想を保存できませんでした。再取得しても解決しない場合は主催者にご相談ください。",
   prediction_closed_or_denied:"今回の予想は保存されませんでした。締切を過ぎたか、提出権限がない可能性があります。「再取得」で提出状況を確認してください。",
   write_lock_conflict:"ほかの処理と重なり、今回の操作は完了しませんでした。少し待って「再取得」で状態を確認してください。",
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
@@ -84,7 +92,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     const epoch=++renderEpoch;
     if(!v||state.review?.kind!=="draft"||editReview?.revision!==state.review.revision||editReview?.eventId!==v.eventId)editReview=null;
     root.replaceChildren();
-    const status=add(root,"p",state.error?messages[state.error]||"再取得してください。":busy?"通信中…":state.notice==="server_acknowledged_and_reloaded"?"保存応答・再取得を確認しました。":"");
+    const status=add(root,"p",state.error?messages[state.error]||"再取得してください。":busy?"通信中…":notices[state.notice]||"");
     status.setAttribute("role","status");
     button(root,"再取得","refresh",()=>controller.refresh(),busy);
     if(!v){add(root,"p","大会情報を取得してください。");return;}

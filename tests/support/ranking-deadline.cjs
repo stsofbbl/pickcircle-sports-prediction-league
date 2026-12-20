@@ -15,7 +15,7 @@ async function waitForQueue(sql) {
   for (let attempt = 0; attempt < 100; attempt++) {
     if (sql(`SELECT count(*) FROM pg_stat_activity WHERE datname=current_database()
       AND application_name='deadline_queue' AND wait_event_type='Lock'
-      AND cardinality(pg_blocking_pids(pid))>0;`) === "8") return;
+      AND cardinality(pg_blocking_pids(pid))>0;`) === String(attempts.length)) return;
     await new Promise(resolve => setTimeout(resolve, 20));
   }
   assert.fail("eight competing saves never reached their lock waits");
@@ -27,11 +27,19 @@ function tournamentApi(actor, club) {
   const request = (user, id, ...args) => actor(user) + `SELECT ${rpc(id, ...args)}; COMMIT;`;
   const snapshot = (run, id) => JSON.parse(run(request(1, id, "snapshot")));
   const toggle = value => `SELECT ranking_v1_private.set_hold(${value});`;
-  return { rpc, request, snapshot, toggle };
+  function finalizeTwice(run, id, result) {
+    run(request(1, id, "close"));
+    const { revision } = JSON.parse(run(request(1, id, "review")));
+    const confirm = () => JSON.parse(run(request(1, id, "finalize", `,'${revision}'` + payload(result))));
+    assert.equal(confirm().recovered, false);
+    assert.equal(confirm().recovered, true);
+    return snapshot(run, id);
+  }
+  return { rpc, request, snapshot, toggle, finalizeTwice };
 }
 
 function verifyFinalization(copy, api) {
-  const { request, snapshot, toggle } = api;
+  const { request, finalizeTwice, toggle } = api;
   assert.throws(() => copy(request(1, fresh, "close")), /ranking writes paused/);
   copy(toggle(false));
   for (const id of events) {
@@ -39,12 +47,7 @@ function verifyFinalization(copy, api) {
     const view = JSON.parse(copy(request(2, id, "snapshot")));
     assert.equal(view.canSubmit, false);
     assert.deepEqual(view.ownPrediction, accepted);
-    copy(request(1, id, "close"));
-    const { revision } = JSON.parse(copy(request(1, id, "review")));
-    const confirm = () => JSON.parse(copy(request(1, id, "finalize", `,'${revision}'` + payload(accepted))));
-    assert.equal(confirm().recovered, false);
-    assert.equal(confirm().recovered, true);
-    const result = snapshot(copy, id);
+    const result = finalizeTwice(copy, id, accepted);
     assert.equal(result.ranking.length, id === fresh ? 1 : 2);
     const winner = result.publishedPredictions.find(p =>
       p.prediction.candidateIds.join() === accepted.candidateIds.join());
@@ -53,7 +56,37 @@ function verifyFinalization(copy, api) {
   }
 }
 
-async function verifyDeadline(source, { actor, club, cup, history, restore, remove, verifyGate }) {
+// Each event receives four different orders while the first session holds both locks.
+const attempts = ["acbd", "dcba", "badc", "cadb"].flatMap(order =>
+  events.map(id => ({ id, pick: { version: 1, candidateIds: [...order] } })));
+
+function verifyDisconnected(sql, actor, { request, finalizeTwice }, deadline, results) {
+  for (const id of events) {
+    const batch = results.filter(reply => reply.id === id);
+    assert.equal(batch.length, 4);
+    const saved = batch.filter(reply => reply.status === "fulfilled");
+    assert.equal(saved.length, id === fresh ? 1 : 0);
+    for (const reply of batch) {
+      if (reply.status === "rejected") assert.match(reply.reason.message, /ranking prediction closed or unauthorized/);
+    }
+    // A queued insert can have its own pre-deadline timestamp. An edit must
+    // recheck eligibility once it obtains the existing row.
+    const view = JSON.parse(sql(request(2, id, "snapshot")));
+    const expected = id === fresh ? saved[0].pick : previous;
+    assert.deepEqual(view.ownPrediction, expected);
+    if (id === fresh) assert.deepEqual(JSON.parse(saved[0].value).prediction, expected);
+    assert.deepEqual(view.publishedPredictions.map(p => p.prediction), id === fresh ? [expected] : [previous, previous]);
+    assert.equal(sql(actor(2) + `SELECT submitted_at < '${deadline}'::timestamptz
+      AND updated_at < '${deadline}'::timestamptz FROM public.predictions
+      WHERE event_id='${id}' AND user_id=auth.uid(); COMMIT;`), "t");
+    assert.throws(() => sql(request(2, id, "save", payload(accepted))), /ranking prediction closed or unauthorized/);
+    const result = finalizeTwice(sql, id, late);
+    assert.equal(result.ranking.length, view.publishedPredictions.length);
+    assert.deepEqual(result.publishedPredictions, view.publishedPredictions);
+  }
+}
+
+async function verifyDeadline(source, { actor, club, cup, history, restore, remove, verifyGate, disconnect = false }) {
   const { sql } = source;
   const api = tournamentApi(actor, club);
   const { rpc, request, snapshot, toggle } = api;
@@ -65,17 +98,20 @@ async function verifyDeadline(source, { actor, club, cup, history, restore, remo
   }
   sql(request(2, edited, "save", payload(previous)));
   sql(request(1, edited, "save", payload(previous)));
-  const initial = history(sql);
+  const initial = disconnect ? null : history(sql);
   const first = actor(2) + "SELECT " + events.map(id =>
     `(${rpc(id, "save", payload(accepted))}->'prediction'='${JSON.stringify(accepted)}'::jsonb)`).join(" AND ") + ";";
   let earlyArchive, pending;
   await holding(source, first, async () => {
     // pg_dump succeeds while the writer is open, but cannot see its picks.
-    earlyArchive = source.backup();
-    pending = Promise.allSettled(Array.from({ length: 8 }, (_, i) => {
+    if (!disconnect) earlyArchive = source.backup();
+    pending = Promise.all(attempts.map(({ id, pick }) => {
       const peer = source.open();
-      peer.input.end("SET application_name='deadline_queue';" + request(2, events[i % 2], "save", payload(late)));
-      return peer.done;
+      peer.input.end("SET application_name='deadline_queue';" + request(2, id, "save", payload(pick)));
+      return peer.done.then(
+        value => ({ id, pick, status: "fulfilled", value }),
+        reason => ({ id, pick, status: "rejected", reason })
+      );
     }));
     await waitForQueue(sql);
     for (const id of events) {
@@ -92,8 +128,10 @@ async function verifyDeadline(source, { actor, club, cup, history, restore, remo
     assert.deepEqual(provisional.publishedPredictions, []);
     assert.deepEqual(snapshot(sql, edited).publishedPredictions.map(p => p.prediction), [previous, previous]);
     assert.throws(() => sql("SET lock_timeout='250ms';" + request(1, fresh, "close")), /lock timeout/);
-  });
-  for (const result of await pending) {
+  }, { disconnect });
+  const results = await pending;
+  if (disconnect) return verifyDisconnected(sql, actor, api, deadline, results);
+  for (const result of results) {
     assert.equal(result.status, "rejected");
     assert.match(result.reason.message, /ranking prediction closed or unauthorized/);
   }

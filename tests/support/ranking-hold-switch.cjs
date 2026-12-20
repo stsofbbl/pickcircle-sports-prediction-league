@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const { rows, schedule, checkSchedule, resultHistory } = require("./ranking-hold-schedule.cjs");
 
 // Leave the transaction open until the competing reads and writes complete.
-async function holding({ sql, open }, statement, probe) {
+async function holding({ sql, open }, statement, probe, { disconnect = false } = {}) {
   const client = open();
   try {
     client.input.write(`${statement}\nSET LOCAL application_name='held_transition';\n`);
@@ -17,7 +17,7 @@ async function holding({ sql, open }, statement, probe) {
     }
     assert.match(pid, /^\d+$/);
     await probe(pid);
-    client.input.end("COMMIT;\n");
+    client.input.end(disconnect ? "" : "COMMIT;\n");
     assert.equal(await client.done, "t");
   } finally {
     if (!client.input.writableEnded) client.input.end("ROLLBACK;\n");

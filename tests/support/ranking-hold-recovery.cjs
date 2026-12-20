@@ -106,6 +106,11 @@ async function verifyRecovery(t, source, { actor, script, club, cup, restoreWith
       remove, verifyGate,
     });
   });
+  await t.test("writer disconnect across deadline preserves only eligible first picks and prior edits", async child => {
+    const isolated = restoreWithRoles(child, source);
+    await verifyDeadline(isolated, { actor, club, cup, disconnect: true });
+    assert.equal(history(sql), before);
+  });
   sql(remove);
   verifyGate(sql);
   assert.equal(history(sql), before);

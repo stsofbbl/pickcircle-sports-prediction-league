@@ -352,3 +352,100 @@ test("only the attempted save can report a lock conflict or a deadline denial",a
   assert.equal(h.controller.getState().error,"confirmed_reload_failed");
   assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,2);
 });
+
+test("an acknowledged save must not imply the reloaded order is still ours",async()=>{
+  for(const ownPrediction of [other,null]){
+    const h=harness();await h.controller.refresh();
+    h.respond(name=>name.endsWith("_save")?{data:{actorId,leagueId,eventId,prediction:pick}}:{data:{...base,ownPrediction}});
+    const view=await h.controller.save(pick);
+    assert.deepEqual(view.ownPrediction,ownPrediction);
+    assert.equal(h.controller.getState().notice,ownPrediction?"prediction_different":"prediction_missing");
+  }
+});
+
+test("lost response or failed read compares on recovery without replaying a save",async()=>{
+  for(const acknowledged of [false,true])for(const ownPrediction of [pick,other,null]){
+    const h=harness();await h.controller.refresh();
+    const offline={error:{message:"offline"}};
+    h.respond(name=>acknowledged&&name.endsWith("_save")?{data:{actorId,leagueId,eventId,prediction:pick}}:offline);
+    const input=structuredClone(pick);
+    const saving=h.controller.save(input);input.candidateIds.reverse();
+    await assert.rejects(saving);
+    await assert.rejects(h.controller.refresh());
+    assert.equal(JSON.stringify(h.controller.getState()).includes("candidateIds"),false);
+    h.respond(()=>({data:{...base,ownPrediction}}));
+    await h.controller.refresh();
+    assert.equal(h.controller.getState().notice,ownPrediction===pick?"prediction_matches":ownPrediction?"prediction_different":"prediction_missing");
+    await h.controller.refresh();
+    assert.equal(h.controller.getState().notice,ownPrediction?null:"prediction_missing");
+    if(!ownPrediction){
+      h.respond(()=>({data:{...base,ownPrediction:pick}}));
+      await h.controller.refresh();
+      assert.equal(h.controller.getState().notice,"prediction_matches");
+    }
+    assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,1);
+  }
+});
+
+test("selection changes, membership loss and rejected writes discard comparison data",async()=>{
+  const offline=()=>({error:{message:"offline"}});
+  const denied=()=>({error:{code:"42501"}});
+  const select=h=>h.controller.select({actorId,leagueId,eventId});
+  const cases=[
+    ["reselect",offline,select],
+    ["logout",offline,h=>{h.controller.select(null);select(h);}],
+    ["denied",offline,async h=>{h.respond(denied);await assert.rejects(h.controller.refresh());}],
+    ["ackThenDenied",name=>name.endsWith("_save")?{data:{actorId,leagueId,eventId,prediction:pick}}:denied()],
+    ["rejected",()=>({error:{code:"55P03"}})],
+    ["invalid",()=>({error:{code:"22023",message:"ranking historical player required"}})],
+    ["paused",()=>({error:{code:"55000",message:"ranking writes paused"}})]
+  ];
+  for(const [mode,response,after] of cases){
+    const h=harness();await h.controller.refresh();
+    h.respond(response);
+    await assert.rejects(h.controller.save(pick));
+    await after?.(h);
+    h.respond(()=>({data:{...base,ownPrediction:pick}}));
+    await h.controller.refresh();
+    assert.equal(h.controller.getState().notice,null,mode);
+  }
+});
+
+test("a paused preflight that finds the prior submission clears the comparison",async()=>{
+  const h=harness();await h.controller.refresh();
+  h.respond(()=>({error:{message:"offline"}}));
+  await assert.rejects(h.controller.save(pick));
+  h.respond(()=>({data:base}));await h.controller.refresh();
+  h.status(()=>({data:{actorId,leagueId,paused:true}}));
+  h.respond(()=>({data:{...base,ownPrediction:pick}}));
+  await assert.rejects(h.controller.save(other));
+  assert.equal(h.controller.getState().error,"writes_paused");
+  await h.controller.refresh();
+  assert.equal(h.controller.getState().notice,null);
+  assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,1);
+});
+
+test("a manager closing the event still sees a different submitted order",async()=>{
+  const h=harness();await h.controller.refresh();
+  h.respond(()=>({error:{message:"offline"}}));
+  await assert.rejects(h.controller.save(pick));
+  h.respond(()=>({data:{...closed,status:"open"}}));
+  await h.controller.refresh();
+  h.respond(()=>({data:{...closed,revision:rev,recovered:false,ownPrediction:other}}));
+  await h.controller.close();
+  assert.equal(h.controller.getState().notice,"prediction_different");
+});
+
+test("an empty provisional read remains unresolved until a submission appears or the event closes",async()=>{
+  const h=harness();await h.controller.refresh();
+  h.respond(()=>({error:{message:"offline"}}));
+  await assert.rejects(h.controller.save(pick));
+  h.respond(()=>({data:{...base,canSubmit:false,predictionsPublic:true}}));
+  await h.controller.refresh();
+  assert.equal(h.controller.getState().notice,"prediction_missing");
+  h.respond(()=>({data:closed}));
+  await h.controller.refresh();
+  assert.equal(h.controller.getState().notice,"prediction_absent_after_close");
+  await h.controller.refresh();
+  assert.equal(h.controller.getState().notice,null);
+});
