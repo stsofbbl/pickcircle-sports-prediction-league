@@ -3,6 +3,7 @@ const assert = require("node:assert/strict");
 const { disposableDatabase } = require("./postgres.cjs");
 const { verifyPagesRestore } = require("./ranking-pages.cjs");
 const { verifyIdentity } = require("./ranking-identity.cjs");
+const { verifyHold } = require("./ranking-hold.cjs");
 const gateway = "CREATE ROLE authenticator NOLOGIN NOINHERIT; GRANT anon, authenticated TO authenticator;";
 
 const club = "00000000-0000-0000-0000-000000000010";
@@ -104,6 +105,9 @@ async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate 
   submitPicks(sql, inputs);
   const revision = asUser(sql, 1, `SELECT public.ranking_v1_api_review('${club}','finalize-case',auth.uid())->>'revision';`);
   assert.match(revision, /^[a-f0-9]{32}$/);
+  await t.test("pause and resume ranking writes on a disposable copy", async () => {
+    await verifyHold(source, { club, cup, picks, revision, dataDigest, verifyGate, finalize });
+  });
   assert.equal(finalize(sql, revision).recovered, false);
   verifyVisibility(sql);
   const digest = (run) => [dataDigest(run), run(`
