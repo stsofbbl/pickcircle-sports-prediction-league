@@ -11,14 +11,16 @@ const rev="a".repeat(32);
 const closed={...base,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true};
 const final={...closed,status:"finalized",result:pick,publishedPredictions:[{playerId,name:"<b>player</b>",prediction:pick}],ranking:[{playerId,name:"<b>player</b>",rank:1,score:25,breakdown:{version:1,scoreTenths:250,breakdown:[10,7,5,3].map((basePoints,i)=>({candidateId:pick.candidateIds[i],predictedRank:i+1,actualRank:i+1,basePoints,multiplierTenths:10,scoreTenths:basePoints*10}))}}]};
 function harness(initial=base){
+  let status=()=>({data:{actorId,leagueId,paused:false}});
   const calls=[];let snapshot=initial,handler=null;
   const controller=createRankingController({client:{rpc:async(name,args)=>{
+    if(name==="ranking_v1_api_write_status")return status();
     calls.push({name,args});
     if(handler)return handler(name,args);
     return {data:snapshot,error:null};
   }}});
   controller.select({actorId,leagueId,eventId});
-  return {controller,calls,set:next=>{snapshot=next;},respond:f=>{handler=f;}};
+  return {controller,calls,status:f=>{status=f;},set:next=>{snapshot=next;},respond:f=>{handler=f;}};
 }
 test("view exposes only authorized actions; renders final server score as plain data",()=>{
   const open=snapshotView(base);
@@ -144,4 +146,64 @@ test("only a matching rejected write reports a pause, with no automatic retry",a
  assert.equal(h.controller.getState().error,"confirmed_reload_failed");
  await assert.rejects(h.controller.refresh());
  assert.equal(h.controller.getState().error,"load_failed");
+});
+
+test("a pause or unknown status keeps reads but removes all write actions",async()=>{
+ for(const response of [{data:{actorId,leagueId,paused:true}},{error:{message:"network"}},{data:{actorId,leagueId,paused:"false"}}]){
+  const h=harness({...base,ownPrediction:pick});
+  h.status(()=>response);
+  const view=await h.controller.refresh();
+  assert.deepEqual(view.ownPrediction,pick);
+  assert.ok(Object.values(view.actions).every(value=>!value));
+  await assert.rejects(h.controller.save(other),/unavailable/);
+  h.set({...base,canManage:true,canSubmit:false,status:"draft"});
+  assert.equal((await h.controller.refresh()).actions.open,false);
+  h.set({...closed,publishedPredictions:final.publishedPredictions});
+  assert.equal((await h.controller.refresh()).actions.reviewResult,false);
+  h.set(final);
+  assert.equal((await h.controller.refresh()).ranking[0].score,25);
+  assert.ok(h.calls.every(c=>c.name.endsWith("_snapshot")));
+ }
+});
+
+test("a fresh pause between display and submission prevents dispatch, refresh never resends",async()=>{
+ const h=harness();await h.controller.refresh();
+ h.set({...base,ownPrediction:other});
+ h.status(()=>({data:{actorId,leagueId,paused:true}}));
+ await assert.rejects(h.controller.save(pick));
+ assert.deepEqual(h.controller.getState().view.ownPrediction,other);
+ assert.equal(h.controller.getState().view.actions.save,false);
+ assert.equal(h.controller.getState().error,"writes_paused");
+ h.status(()=>({data:{actorId,leagueId,paused:false}}));
+ assert.ok((await h.controller.refresh()).actions.save);
+ assert.deepEqual(h.calls.map(c=>c.name),Array(3).fill("ranking_v1_api_snapshot"));
+});
+
+test("a delayed pre-write check cannot submit under a changed scope",async()=>{
+ const h=harness();await h.controller.refresh();
+ let release;
+ h.status(()=>new Promise(resolve=>release=resolve));
+ const pending=h.controller.save(pick);
+ h.controller.select({actorId,leagueId,eventId:"different"});
+ release({data:{actorId,leagueId,paused:false}});
+ await assert.rejects(pending);
+ assert.equal(h.controller.getState().error,null);
+ assert.equal(h.calls.length,1);
+});
+
+test("a denied status clears the whole view even when a concurrent snapshot succeeds",async()=>{
+ const h=harness();await h.controller.refresh();
+ h.status(()=>({error:{code:"42501"}}));
+ await assert.rejects(h.controller.refresh(),e=>e.code==="42501");
+ assert.equal(h.controller.getState().view,null);
+ assert.equal(h.controller.getState().error,"denied_reload_required");
+});
+
+test("an unavailable status never dispatches a pending creation or a save",async()=>{
+ const h=harness();await h.controller.refresh();
+ h.status(()=>({error:{message:"network"}}));
+ await assert.rejects(h.controller.save(pick),/write_status_unknown/);
+ await assert.rejects(h.controller.createDraft({}),/write_status_unknown/);
+ assert.equal(h.controller.getState().error,"write_status_unknown");
+ assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_snapshot"]);
 });

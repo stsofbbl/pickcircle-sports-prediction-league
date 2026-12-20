@@ -135,6 +135,11 @@ window.fixture={
  },
  async choose(name){const b=[...root.querySelectorAll('[data-action="select-event"]')].find(e=>e.textContent.includes(name));check(b,"event absent");b.click();await until(()=>!!button("save")||!!button("refresh"),"select event");return true;},
  ids(){return [...root.querySelector('[data-pick="own-0"]').options].map(o=>o.value).filter(Boolean);},
+ async pausedSave(ids){
+  fill("own",ids);
+  await action("save",()=>root.textContent.includes("保存を一時停止")&&!button("save"));
+  return true;
+ },
  async save(ids){fill("own",ids);await action("save",()=>root.textContent.includes("保存応答・再取得"));return true;},
  async refresh(text){await action("refresh",()=>root.textContent.includes(text)&&!!button("refresh")&&!button("refresh").disabled);return root.textContent;},
  async finalize(ids){await action("close",()=>!!button("review-result"));fill("result",ids);await action("review-result",()=>!!button("finalize"));await action("finalize",()=>root.textContent.includes("ランキング"));return root.textContent;},
@@ -146,7 +151,7 @@ window.fixture={
 `;
 const page='<!doctype html><html lang="ja"><meta charset="utf-8"><link rel="stylesheet" href="/style.css">'+section+'<script src="/setup.js"></script><script src="/sdk.js"></script><script src="/client.js"></script><script src="/service.js"></script><script src="/ranking.js"></script><script src="/harness.js"></script></html>';
 const routes={"/":page,"/style.css":read("styles.css"),"/setup.js":setup,"/sdk.js":fs.readFileSync(process.argv[2],"utf8"),"/client.js":read("js/supabase-client.js"),"/service.js":read("js/data-service.js"),"/ranking.js":enabled,"/harness.js":harness};
-let calls=0,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
+let calls=0,saveCalls=0,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
 const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,"http://127.0.0.1");
@@ -163,6 +168,7 @@ const server=http.createServer(async(req,res)=>{
   for(const key of ["authorization","apikey","content-type","accept","prefer","range","x-client-info","x-supabase-api-version","accept-profile","content-profile"])if(req.headers[key])headers[key]=req.headers[key];
   const isCreate=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_create_draft");
   if(isCreate)createCalls++;
+  if(rest&&url.pathname.endsWith("/rpc/ranking_v1_api_save"))saveCalls++;
   const upstream=await fetch((auth?authBase:base)+url.pathname.slice(8)+url.search,{method:req.method,headers,...(["GET","HEAD"].includes(req.method)?{}:{body:Buffer.concat(chunks)}),signal:AbortSignal.timeout(10000)});
   if(isCreate&&hideCreateResponse&&upstream.ok){
    // A real committed RPC succeeded; only its local proxy response is replaced.
@@ -259,6 +265,20 @@ async function browser(){
   await m.call("choose",name);
   console.log("PASS: authenticated member found the newly opened event without another HTTP request");
   const other=[ids[1],ids[0],ids[3],ids[2]];
+  const beforePause=saveCalls;
+  sql("SET yoso.http_fixture='on';"+read("tests/sql/ranking-hold-apply.sql"));
+  try{
+    // Owner has an older editable view. Member reloads during the pause.
+    await a.call("pausedSave",ids);
+    const held=await m.call("refresh","保存を一時停止");
+    assert.ok(held.includes("閲覧のみ")&&!held.includes("予想受付中"));
+    assert.equal(saveCalls,beforePause,"paused client dispatched a save");
+  }finally{
+    sql("SET yoso.http_fixture='on';"+read("tests/sql/ranking-hold-resume.sql"));
+  }
+  await a.call("refresh","予想受付中");
+  assert.equal(saveCalls,beforePause,"resume retried a prediction automatically");
+  console.log("PASS: authenticated pause, stale form blocked before save, read-only refresh and resume");
   await a.call("save",ids);
   await m.call("verifyStatus",name,"未予想");
   await m.call("save",other);

@@ -9,9 +9,10 @@ const copy=v=>JSON.parse(JSON.stringify(v));
 function need(ok,message){if(!ok)throw new Error(message);}
 function createRankingController({client}){
   let scope=null,generation=0;
-  let state={catalog:null,view:null,review:null,busy:null,error:null,notice:null};
+  const initialState=()=>({writeStatus:"unknown",catalog:null,view:null,review:null,busy:null,error:null,notice:null});
+  let state=initialState();
   const api=createRankingApi({client,getScope:()=>scope});
-  const reset=()=>{state={catalog:null,view:null,review:null,busy:null,error:null,notice:null};};
+  const reset=()=>{state=initialState();};
   function select(next){
     if(next===null){scope=null;generation++;reset();return;}
     need(next&&typeof next.actorId==="string"&&uuid.test(next.actorId)&&typeof next.leagueId==="string"&&uuid.test(next.leagueId),"invalid selection");
@@ -30,20 +31,51 @@ function createRankingController({client}){
     if(error?.code==="54000"&&error?.message==="ranking snapshot capacity exceeded")return "snapshot_capacity_exceeded";
     return "load_failed";
   }
+  async function writeStatus(){
+    try{return (await api.writeStatus()).paused?"paused":"ready";}
+    catch(error){
+      if(error?.code==="42501")throw error;
+      return "unknown";
+    }
+  }
+  // A missing draft can fail its read during creation recovery. Keep the
+  // independently checked write status for the same-ID retry decision.
+  async function withStatus(s,request){
+    const [response,status]=await Promise.allSettled([request,writeStatus()]);
+    need(scope===s,"ranking scope changed");
+    state.writeStatus=status.status==="fulfilled"?status.value:"unknown";
+    if(status.status==="rejected")throw status.reason;
+    if(response.status==="rejected")throw response.reason;
+    return response.value;
+  }
   async function run(name,operation,{mutation=false,keepReview=false}={}){
     need(scope!==null,"ranking selection required");
     need(!state.busy,"ranking operation in progress");
     const s=scope;
     state.busy=name;state.error=null;state.notice=null;
     if(!keepReview)state.review=null;
-    let acknowledged=false;
+    let acknowledged=false,blocked=null,readOnlyView=null;
     try{
+      if(mutation||name==="reviewDraft"||name==="reviewResult"){
+        const status=await writeStatus();current(s);
+        state.writeStatus=status;
+        if(status!=="ready"){
+          blocked=status==="paused"?"writes_paused":"write_status_unknown";
+          // A form can predate the pause. Only show the latest server copy,
+          // never the rejected input or a cached view of a former member.
+          if(status==="paused"&&state.view){
+            const fresh=await api.snapshot();current(s);
+            readOnlyView=snapshotView(fresh,status);
+          }
+          throw new Error(blocked);
+        }
+      }
       const value=await operation(s,()=>{acknowledged=true;});
       current(s);return copy(value);
     }catch(error){
       if(scope===s){
-        state.view=null;state.catalog=null;state.review=null;
-        state.error=errorKind(error,mutation,acknowledged);
+        state.view=readOnlyView;state.catalog=null;state.review=null;
+        state.error=blocked||errorKind(error,mutation,acknowledged);
       }
       throw error;
     }finally{
@@ -51,8 +83,8 @@ function createRankingController({client}){
     }
   }
   async function read(s){
-    const raw=await api.snapshot();current(s);
-    const view=snapshotView(raw);state.view=view;return view;
+    const raw=await withStatus(s,api.snapshot());current(s);
+    const view=snapshotView(raw,state.writeStatus);state.view=view;return view;
   }
   function requireAction(action){
     need(state.view?.actions?.[action]===true,"ranking action unavailable");
@@ -75,17 +107,19 @@ function createRankingController({client}){
     list:(after=null,listing="all")=>run("list",async s=>{
       need(["all","accepting","unsubmitted"].includes(listing),"invalid catalog mode");
       const accepting=listing!=="all";
-      const data=await (accepting?api.accepting(after,listing==="unsubmitted"):api.list(after));current(s);
-      state.catalog=catalogView(data,accepting);return state.catalog;
+      const data=await withStatus(s,accepting?api.accepting(after,listing==="unsubmitted"):api.list(after));current(s);
+      state.catalog=catalogView(data,accepting,state.writeStatus);return state.catalog;
     }),
     refresh:()=>run("refresh",read),
     createDraft:async input=>{
       need(!state.view,"select a new creation ID first");
-      return mutate("createDraft",()=>api.createDraft(input));
+      const draft=copy(input);
+      return mutate("createDraft",()=>api.createDraft(draft));
     },
     save:async prediction=>{
       const {config}=requireAction("save");
-      return mutate("save",()=>api.save(prediction,config));
+      const submitted=copy(prediction);
+      return mutate("save",()=>api.save(submitted,config));
     },
     reviewDraft:async()=>{
       requireAction("edit");
@@ -97,7 +131,8 @@ function createRankingController({client}){
     },
     editDraft:async input=>{
       requireAction("edit");const {revision}=requireReview("draft");
-      return mutate("editDraft",()=>api.editDraft(revision,input));
+      const draft=copy(input);
+      return mutate("editDraft",()=>api.editDraft(revision,draft));
     },
     open:async()=>{
       requireAction("open");const {revision}=requireReview("draft");

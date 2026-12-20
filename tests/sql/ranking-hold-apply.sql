@@ -2,7 +2,10 @@
 BEGIN;
 SET LOCAL search_path=pg_catalog;
 DO $$ BEGIN
-  IF current_database() <> 'ranking_hold_test' THEN RAISE EXCEPTION 'wrong test database'; END IF;
+  IF current_database() <> 'ranking_hold_test' AND NOT (
+    current_database()='yoso_ranking_v1_test' AND to_regrole('yoso_ranking_authenticator') IS NOT NULL
+    AND current_setting('yoso.http_fixture',true) IS NOT DISTINCT FROM 'on'
+  ) THEN RAISE EXCEPTION 'wrong test database'; END IF;
 END $$;
 LOCK TABLE public.events, public.predictions, public.results, public.scores IN SHARE ROW EXCLUSIVE MODE NOWAIT;
 

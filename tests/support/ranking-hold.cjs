@@ -105,8 +105,17 @@ async function verifyHold(source, { club, cup, picks, revision, dataDigest, veri
     SELECT count(*) FROM ranking_v1_private.finalize_permits;
     SELECT count(*) FROM ranking_v1_private.management_permits;`)];
   const before = digest();
+  const status = (user, id="auth.uid()") => JSON.parse(sql(actor(user) +
+    `SELECT public.ranking_v1_api_write_status('${club}',${id}); ROLLBACK;`));
+  const removeStatus = "DROP FUNCTION public.ranking_v1_api_write_status(uuid,uuid);";
+  sql(script("status"));
+  assert.equal(sql("SELECT has_function_privilege('anon','public.ranking_v1_api_write_status(uuid,uuid)','EXECUTE');"), "f");
+  assert.throws(() => status(3), /ranking scope denied/);
+  assert.throws(() => status(2, "'00000000-0000-0000-0000-000000000001'"), /ranking scope denied/);
+  assert.equal(status(1).paused, false);
   sql(script("apply"));
   assert.equal(sql("SELECT count(*) FROM pg_trigger WHERE tgname='hold_ranking' AND tgenabled='O';"), "4");
+  assert.deepEqual(status(2), { actorId: "00000000-0000-0000-0000-000000000002", leagueId: club, paused: true });
   await simultaneousSaves(source, sql, saves, true);
   for (const statement of writes) assert.throws(() => attempt(statement), /ranking writes paused/);
   assert.throws(() => finalize(sql, revision), /ranking writes paused/);
@@ -121,7 +130,10 @@ async function verifyHold(source, { club, cup, picks, revision, dataDigest, veri
   await contend(source, sql, `SELECT count(*)=1 FROM public.predictions WHERE event_id='${cup}';`,
     "AccessShareLock", "resume", "4");
   assert.throws(() => attempt(saves[0]), /ranking writes paused/);
+  assert.equal(status(1).paused, true);
   sql(script("resume"));
+  assert.equal(status(1).paused, false);
+  sql(removeStatus);
   verifyGate(sql);
   for (const statement of writes) assert.ok(attempt(statement), statement);
   assert.deepEqual(digest(), before);

@@ -132,6 +132,9 @@ function createRankingApi({client,getScope}){
       &&JSON.stringify(config)===JSON.stringify(args.p_config),"draft response mismatch");
   }
   return Object.freeze({
+    writeStatus:()=>call("ranking_v1_api_write_status",{},false,data=>{
+      need(typeof data.paused==="boolean","invalid ranking write status");
+    }),
     createDraft:input=>{
       const s=capture();
       need(typeof s.eventId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[48][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s.eventId),"invalid creation ID");
@@ -220,7 +223,15 @@ function eventFields(id,name,sportType,status,deadline){
     &&typeof deadline==="string"&&Number.isFinite(Date.parse(deadline)),"invalid event display");
   return {eventId:id,name,sportType,status,deadline};
 }
-function catalogView(data,includeSubmission=false){
+function writeNotice(status){
+  if(status==="ready")return "";
+  if(status==="paused")return "保存を一時停止しています。閲覧はできます。予想の締切は変わりません。時間をおいて再取得してください。";
+  return "保存できるか確認できないため、閲覧のみ可能です。再取得してください。";
+}
+function statusLabel(status,writeStatus){
+  return status==="open"&&writeStatus!=="ready"?"閲覧のみ":names[status];
+}
+function catalogView(data,includeSubmission=false,writeStatus="ready"){
   need(Array.isArray(data.events)&&data.events.length<=100&&typeof data.truncated==="boolean","invalid catalog");
   const seen=new Set();
   const items=data.events.map(e=>{
@@ -230,11 +241,12 @@ function catalogView(data,includeSubmission=false){
       need(typeof e.submitted==="boolean","invalid submission status");
       item.submissionLabel=e.submitted?"提出済み":"未予想";
     }
-    return {...item,statusLabel:names[item.status]};
+    return {...item,statusLabel:statusLabel(item.status,writeStatus)};
   });
   return {items,truncated:data.truncated};
 }
-function snapshotView(s){
+function snapshotView(s,writeStatus="ready"){
+  const writable=writeStatus==="ready";
   const event=eventFields(s.eventId,s.name,s.sportType,s.status,s.deadline);
   const config=validateConfig(s.config);
   const byId=new Map(config.candidates.map(c=>[c.id,c]));
@@ -282,14 +294,14 @@ function snapshotView(s){
       return {playerId:r.playerId,name:r.name,rank:r.rank,score:r.score,detail};
     });
   }else need(s.result===null&&s.ranking.length===0,"unconfirmed result");
-  return {...event,statusLabel:s.status==="open"&&s.predictionsPublic?"締切・結果待ち":names[s.status],config,
+  return {...event,statusLabel:s.status==="open"&&s.predictionsPublic?"締切・結果待ち":statusLabel(s.status,writeStatus),config,
     candidates:config.candidates.map(c=>({id:c.id,label:c.label,multiplier:c.multiplierTenths/10})),
     ownPrediction:own,ownPicks:own?displayOrder(own):[],publishedPredictions:published,
     predictionsPublic:s.predictionsPublic,result,ranking,
-    actions:{save:s.canSubmit,edit:s.canManage&&s.status==="draft",open:s.canManage&&s.status==="draft",
-      close:s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:s.canManage&&s.status==="resultWait"&&published.length>0}};
+    actions:{save:writable&&s.canSubmit,edit:writable&&s.canManage&&s.status==="draft",open:writable&&s.canManage&&s.status==="draft",
+      close:writable&&s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:writable&&s.canManage&&s.status==="resultWait"&&published.length>0}};
 }
-module.exports={catalogView,snapshotView,deadlineLabel};
+module.exports={catalogView,snapshotView,deadlineLabel,writeNotice};
 
 },"./controller.cjs":(module,exports,require)=>{
 // Review-only controller for the future online ranking page.
@@ -303,9 +315,10 @@ const copy=v=>JSON.parse(JSON.stringify(v));
 function need(ok,message){if(!ok)throw new Error(message);}
 function createRankingController({client}){
   let scope=null,generation=0;
-  let state={catalog:null,view:null,review:null,busy:null,error:null,notice:null};
+  const initialState=()=>({writeStatus:"unknown",catalog:null,view:null,review:null,busy:null,error:null,notice:null});
+  let state=initialState();
   const api=createRankingApi({client,getScope:()=>scope});
-  const reset=()=>{state={catalog:null,view:null,review:null,busy:null,error:null,notice:null};};
+  const reset=()=>{state=initialState();};
   function select(next){
     if(next===null){scope=null;generation++;reset();return;}
     need(next&&typeof next.actorId==="string"&&uuid.test(next.actorId)&&typeof next.leagueId==="string"&&uuid.test(next.leagueId),"invalid selection");
@@ -324,20 +337,51 @@ function createRankingController({client}){
     if(error?.code==="54000"&&error?.message==="ranking snapshot capacity exceeded")return "snapshot_capacity_exceeded";
     return "load_failed";
   }
+  async function writeStatus(){
+    try{return (await api.writeStatus()).paused?"paused":"ready";}
+    catch(error){
+      if(error?.code==="42501")throw error;
+      return "unknown";
+    }
+  }
+  // A missing draft can fail its read during creation recovery. Keep the
+  // independently checked write status for the same-ID retry decision.
+  async function withStatus(s,request){
+    const [response,status]=await Promise.allSettled([request,writeStatus()]);
+    need(scope===s,"ranking scope changed");
+    state.writeStatus=status.status==="fulfilled"?status.value:"unknown";
+    if(status.status==="rejected")throw status.reason;
+    if(response.status==="rejected")throw response.reason;
+    return response.value;
+  }
   async function run(name,operation,{mutation=false,keepReview=false}={}){
     need(scope!==null,"ranking selection required");
     need(!state.busy,"ranking operation in progress");
     const s=scope;
     state.busy=name;state.error=null;state.notice=null;
     if(!keepReview)state.review=null;
-    let acknowledged=false;
+    let acknowledged=false,blocked=null,readOnlyView=null;
     try{
+      if(mutation||name==="reviewDraft"||name==="reviewResult"){
+        const status=await writeStatus();current(s);
+        state.writeStatus=status;
+        if(status!=="ready"){
+          blocked=status==="paused"?"writes_paused":"write_status_unknown";
+          // A form can predate the pause. Only show the latest server copy,
+          // never the rejected input or a cached view of a former member.
+          if(status==="paused"&&state.view){
+            const fresh=await api.snapshot();current(s);
+            readOnlyView=snapshotView(fresh,status);
+          }
+          throw new Error(blocked);
+        }
+      }
       const value=await operation(s,()=>{acknowledged=true;});
       current(s);return copy(value);
     }catch(error){
       if(scope===s){
-        state.view=null;state.catalog=null;state.review=null;
-        state.error=errorKind(error,mutation,acknowledged);
+        state.view=readOnlyView;state.catalog=null;state.review=null;
+        state.error=blocked||errorKind(error,mutation,acknowledged);
       }
       throw error;
     }finally{
@@ -345,8 +389,8 @@ function createRankingController({client}){
     }
   }
   async function read(s){
-    const raw=await api.snapshot();current(s);
-    const view=snapshotView(raw);state.view=view;return view;
+    const raw=await withStatus(s,api.snapshot());current(s);
+    const view=snapshotView(raw,state.writeStatus);state.view=view;return view;
   }
   function requireAction(action){
     need(state.view?.actions?.[action]===true,"ranking action unavailable");
@@ -369,17 +413,19 @@ function createRankingController({client}){
     list:(after=null,listing="all")=>run("list",async s=>{
       need(["all","accepting","unsubmitted"].includes(listing),"invalid catalog mode");
       const accepting=listing!=="all";
-      const data=await (accepting?api.accepting(after,listing==="unsubmitted"):api.list(after));current(s);
-      state.catalog=catalogView(data,accepting);return state.catalog;
+      const data=await withStatus(s,accepting?api.accepting(after,listing==="unsubmitted"):api.list(after));current(s);
+      state.catalog=catalogView(data,accepting,state.writeStatus);return state.catalog;
     }),
     refresh:()=>run("refresh",read),
     createDraft:async input=>{
       need(!state.view,"select a new creation ID first");
-      return mutate("createDraft",()=>api.createDraft(input));
+      const draft=copy(input);
+      return mutate("createDraft",()=>api.createDraft(draft));
     },
     save:async prediction=>{
       const {config}=requireAction("save");
-      return mutate("save",()=>api.save(prediction,config));
+      const submitted=copy(prediction);
+      return mutate("save",()=>api.save(submitted,config));
     },
     reviewDraft:async()=>{
       requireAction("edit");
@@ -391,7 +437,8 @@ function createRankingController({client}){
     },
     editDraft:async input=>{
       requireAction("edit");const {revision}=requireReview("draft");
-      return mutate("editDraft",()=>api.editDraft(revision,input));
+      const draft=copy(input);
+      return mutate("editDraft",()=>api.editDraft(revision,draft));
     },
     open:async()=>{
       requireAction("open");const {revision}=requireReview("draft");
@@ -533,9 +580,10 @@ module.exports={sportLabel,normalizeDraft,multiplierTenths,toJstLocal,fromJstLoc
 },"./panel.cjs":(module,exports,require)=>{
 // REVIEW PROTOTYPE ONLY. A small DOM panel, deliberately not wired to app.js.
 "use strict";
-const {deadlineLabel}=require("./view-model.cjs");
+const {deadlineLabel,writeNotice}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const messages={
+  write_status_unknown:"保存状態を確認できないため、送信していません。再取得してください。",
   writes_paused:"保存を一時停止しています。今回の変更は保存されませんでした。予想の締切は変わりません。時間をおいて再取得してください。",
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
@@ -618,6 +666,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     status.setAttribute("role","status");
     button(root,"再取得","refresh",()=>controller.refresh(),busy);
     if(!v){add(root,"p","大会情報を取得してください。");return;}
+    if(!state.error&&state.writeStatus!=="ready")add(root,"p",writeNotice(state.writeStatus)).setAttribute("role","status");
     // A fresh draft review may reflect edits made since the last snapshot.
     const event=state.review?.kind==="draft"?state.review:v;
     add(root,"h2",event.name);add(root,"p",v.statusLabel+" / "+sportLabel(event.sportType));
@@ -746,7 +795,7 @@ module.exports={createCreationJournal};
 "use strict";
 const {createRankingController}=require("./controller.cjs");
 const {mountRankingPanel,pausedMessage}=require("./panel.cjs");
-const {deadlineLabel}=require("./view-model.cjs");
+const {deadlineLabel,writeNotice}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const {createCreationJournal}=require("./creation-journal.cjs");
 const emptyFilters=()=>({sport:"",query:""});
@@ -775,6 +824,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     catch(_){
       if(!current(version))return;
       if(mode==="pending"&&controller.getState().error==="writes_paused")message=pausedMessage;
+      else if(mode==="pending"&&controller.getState().error==="write_status_unknown")message=writeNotice("unknown");
       else if(mode!=="catalog")message="操作結果を確認できません。再取得してください。";
       else message=controller.getState().error==="denied_reload_required"
         ?"クラブの所属・権限を確認してください。":"大会一覧を取得できませんでした。先頭から再取得してください。";
@@ -832,6 +882,8 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
         if(!current(version))return;
         // A failed read does not prove absence. Only exact same-ID retry
         // is allowed, and server authorization remains authoritative.
+        const status=controller.getState().writeStatus;
+        if(status!=="ready"){message=writeNotice(status);return;}
         request.checked=true;
         message="大会の作成を確認できません。同じ作成ID・同じ内容でのみ再試行できます。";
       }
@@ -939,15 +991,18 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       add(root,"p","未確認の大会作成があります。新規作成は停止しています。");
       button(root,"未確認の大会作成に戻る","resume-creation",showPending);
     }
+    const {catalog:list,writeStatus}=controller.getState();
+    const writable=writeStatus==="ready";
     const accepting=listing!=="all",unsubmitted=listing==="unsubmitted";
+    const label=writable?"受付中":"締切前";
+    if(list&&!writable)add(root,"p",writeNotice(writeStatus)).setAttribute("role","status");
     if(accepting){
-      add(root,"p",(unsubmitted?"あなたが未予想の大会":"予想受付中")+"（締切順・取得時点）").setAttribute("role","status");
+      add(root,"p",(unsubmitted?"あなたが未予想の大会":writable?"予想受付中":"締切前の大会")+"（締切順・取得時点）").setAttribute("role","status");
     }
     if(!unsubmitted)button(root,"未予想だけを見る","unsubmitted-only",()=>{void catalog([],emptyFilters(),"unsubmitted");});
-    if(listing!=="accepting")button(root,"受付中だけを見る（締切順）","accepting-only",()=>{void catalog([],emptyFilters(),"accepting");});
+    if(listing!=="accepting")button(root,label+"だけを見る（締切順）","accepting-only",()=>{void catalog([],emptyFilters(),"accepting");});
     if(accepting)button(root,"すべての大会を見る","all-events",()=>{void catalog([],emptyFilters(),"all");});
-    button(root,unsubmitted?"未予想を先頭から再取得":accepting?"受付中を先頭から再取得":"条件を解除して先頭から再取得","reload-catalog",()=>{void catalog([],emptyFilters());});
-    const list=controller.getState().catalog;
+    button(root,unsubmitted?"未予想を先頭から再取得":accepting?label+"を先頭から再取得":"条件を解除して先頭から再取得","reload-catalog",()=>{void catalog([],emptyFilters());});
     if(!list)return;
     const paged=pageTrail.length>0||list.truncated;
     if(paged){
@@ -955,9 +1010,9 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       pageControls(list);
     }
     if(!list.items.length&&paged)add(root,"p","このページに大会はありません。");
-    if(!list.items.length&&!paged&&accepting)add(root,"p",unsubmitted?"受付中で未予想の大会はありません。":"現在、予想受付中の大会はありません。");
-    if(!list.items.length&&!paged&&!accepting)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
-    if(context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
+    if(!list.items.length&&!paged&&accepting)add(root,"p",unsubmitted?label+"で未予想の大会はありません。":label+"の大会はありません。");
+    if(!list.items.length&&!paged&&!accepting)add(root,"p",!writable?"大会がまだありません。":context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
+    if(writable&&context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
     if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
     renderCatalog(list.items.filter(e=>e.eventId!==pending?.id),paged);
     if(paged&&list.items.length>10)pageControls(list);

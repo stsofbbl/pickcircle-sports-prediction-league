@@ -40,9 +40,10 @@ REVOKE ALL ON FUNCTION public.list_my_clubs() FROM PUBLIC,anon,authenticated;
 GRANT EXECUTE ON FUNCTION public.list_my_clubs() TO authenticated;
 -- Member result/score read policies already installed by the catalog fixture.
 SQL
-# Only this disposable HTTP fixture adds the page RPC, after the pinned release checks.
+# Add the page and status RPCs only to the disposable HTTP fixture after the pinned checks.
 # Load before PostgREST builds its schema cache. The workflow drops the test DB on exit.
 sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-v1-pages-candidate.sql
+sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-hold-status.sql
 fingerprint() {
  sudo -u postgres psql -X -qAt -v ON_ERROR_STOP=1 -d "$db" -c "SELECT md5(jsonb_build_array((SELECT to_jsonb(e) FROM public.events e WHERE id='legacy'),(SELECT jsonb_agg(to_jsonb(p) ORDER BY id) FROM public.predictions p WHERE event_id='legacy'),(SELECT to_jsonb(r) FROM public.results r WHERE event_id='legacy'),(SELECT jsonb_agg(to_jsonb(s) ORDER BY player_id) FROM public.scores s WHERE event_id='legacy'))::text)"
 }

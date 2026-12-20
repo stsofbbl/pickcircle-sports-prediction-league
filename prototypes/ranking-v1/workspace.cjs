@@ -2,7 +2,7 @@
 "use strict";
 const {createRankingController}=require("./controller.cjs");
 const {mountRankingPanel,pausedMessage}=require("./panel.cjs");
-const {deadlineLabel}=require("./view-model.cjs");
+const {deadlineLabel,writeNotice}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const {createCreationJournal}=require("./creation-journal.cjs");
 const emptyFilters=()=>({sport:"",query:""});
@@ -31,6 +31,7 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     catch(_){
       if(!current(version))return;
       if(mode==="pending"&&controller.getState().error==="writes_paused")message=pausedMessage;
+      else if(mode==="pending"&&controller.getState().error==="write_status_unknown")message=writeNotice("unknown");
       else if(mode!=="catalog")message="操作結果を確認できません。再取得してください。";
       else message=controller.getState().error==="denied_reload_required"
         ?"クラブの所属・権限を確認してください。":"大会一覧を取得できませんでした。先頭から再取得してください。";
@@ -88,6 +89,8 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
         if(!current(version))return;
         // A failed read does not prove absence. Only exact same-ID retry
         // is allowed, and server authorization remains authoritative.
+        const status=controller.getState().writeStatus;
+        if(status!=="ready"){message=writeNotice(status);return;}
         request.checked=true;
         message="大会の作成を確認できません。同じ作成ID・同じ内容でのみ再試行できます。";
       }
@@ -195,15 +198,18 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       add(root,"p","未確認の大会作成があります。新規作成は停止しています。");
       button(root,"未確認の大会作成に戻る","resume-creation",showPending);
     }
+    const {catalog:list,writeStatus}=controller.getState();
+    const writable=writeStatus==="ready";
     const accepting=listing!=="all",unsubmitted=listing==="unsubmitted";
+    const label=writable?"受付中":"締切前";
+    if(list&&!writable)add(root,"p",writeNotice(writeStatus)).setAttribute("role","status");
     if(accepting){
-      add(root,"p",(unsubmitted?"あなたが未予想の大会":"予想受付中")+"（締切順・取得時点）").setAttribute("role","status");
+      add(root,"p",(unsubmitted?"あなたが未予想の大会":writable?"予想受付中":"締切前の大会")+"（締切順・取得時点）").setAttribute("role","status");
     }
     if(!unsubmitted)button(root,"未予想だけを見る","unsubmitted-only",()=>{void catalog([],emptyFilters(),"unsubmitted");});
-    if(listing!=="accepting")button(root,"受付中だけを見る（締切順）","accepting-only",()=>{void catalog([],emptyFilters(),"accepting");});
+    if(listing!=="accepting")button(root,label+"だけを見る（締切順）","accepting-only",()=>{void catalog([],emptyFilters(),"accepting");});
     if(accepting)button(root,"すべての大会を見る","all-events",()=>{void catalog([],emptyFilters(),"all");});
-    button(root,unsubmitted?"未予想を先頭から再取得":accepting?"受付中を先頭から再取得":"条件を解除して先頭から再取得","reload-catalog",()=>{void catalog([],emptyFilters());});
-    const list=controller.getState().catalog;
+    button(root,unsubmitted?"未予想を先頭から再取得":accepting?label+"を先頭から再取得":"条件を解除して先頭から再取得","reload-catalog",()=>{void catalog([],emptyFilters());});
     if(!list)return;
     const paged=pageTrail.length>0||list.truncated;
     if(paged){
@@ -211,9 +217,9 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
       pageControls(list);
     }
     if(!list.items.length&&paged)add(root,"p","このページに大会はありません。");
-    if(!list.items.length&&!paged&&accepting)add(root,"p",unsubmitted?"受付中で未予想の大会はありません。":"現在、予想受付中の大会はありません。");
-    if(!list.items.length&&!paged&&!accepting)add(root,"p",context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
-    if(context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
+    if(!list.items.length&&!paged&&accepting)add(root,"p",unsubmitted?label+"で未予想の大会はありません。":label+"の大会はありません。");
+    if(!list.items.length&&!paged&&!accepting)add(root,"p",!writable?"大会がまだありません。":context.canManage?"大会がまだありません。新規大会を作成できます。":"大会がまだありません。クラブの管理者による作成をお待ちください。");
+    if(writable&&context.canManage&&!creationBlocked&&!pending)button(root,"新規大会作成","new-draft",()=>{if(!pending){mode="create";render();}});
     if(context.canManage)add(root,"p","現在の試作仕様では、結果訂正・大会削除はできません。作成前に候補と締切を確認してください。");
     renderCatalog(list.items.filter(e=>e.eventId!==pending?.id),paged);
     if(paged&&list.items.length>10)pageControls(list);

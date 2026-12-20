@@ -117,6 +117,8 @@ async function main(){
   const event=randomUUID();
   const a=service(owner.client,owner.uid,club,event),m=service(member.client,member.uid,club,event),x=service(outsider.client,outsider.uid,club,event);
   const denied=e=>e?.code==="42501";
+  assert.equal((await a.api.writeStatus()).paused,false);
+  await assert.rejects(x.api.writeStatus(),denied);
   const stale=e=>{assert.equal(e?.code,"PT409",JSON.stringify({code:e?.code,message:e?.message}));assert.equal(e?.message,"ranking draft stale");return true;};
   const input={name:"HTTP ranking fixture",sportType:"baseball",deadline:new Date(Date.now()+40000).toISOString(),config};
   await assert.rejects(m.api.createDraft(input),denied);
@@ -225,6 +227,7 @@ async function main(){
   assert.match(member.uid,uuid);
   sql("UPDATE public.league_members SET membership_status='removed' WHERE league_id='"+club+"' AND user_id='"+member.uid+"'");
   await assert.rejects(m2.api.snapshot(),denied);
+  await assert.rejects(m2.api.writeStatus(),denied);
   await assert.rejects(m2.api.list(event),denied);
   await assert.rejects(m2.api.accepting(),denied);
   await assert.rejects(m2.api.accepting(null,true),denied);
@@ -235,7 +238,7 @@ async function main(){
   ok(await resumed.auth.signOut());
   await assert.rejects(m2.api.snapshot());
   const rpcNames=new Set(wire.filter(w=>w.path.startsWith("/rest/v1/rpc/ranking_v1_api_")).map(w=>w.path.split("/").at(-1)));
-  assert.equal(rpcNames.size,12);
-  console.log("PASS: real GoTrue login + SDK + PostgREST, 12 RPCs including accepting catalog, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
+  assert.equal(rpcNames.size,13);
+  console.log("PASS: real GoTrue login + SDK + PostgREST, 13 RPCs including write status and accepting catalog, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});

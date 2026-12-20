@@ -15,7 +15,15 @@ function eventFields(id,name,sportType,status,deadline){
     &&typeof deadline==="string"&&Number.isFinite(Date.parse(deadline)),"invalid event display");
   return {eventId:id,name,sportType,status,deadline};
 }
-function catalogView(data,includeSubmission=false){
+function writeNotice(status){
+  if(status==="ready")return "";
+  if(status==="paused")return "保存を一時停止しています。閲覧はできます。予想の締切は変わりません。時間をおいて再取得してください。";
+  return "保存できるか確認できないため、閲覧のみ可能です。再取得してください。";
+}
+function statusLabel(status,writeStatus){
+  return status==="open"&&writeStatus!=="ready"?"閲覧のみ":names[status];
+}
+function catalogView(data,includeSubmission=false,writeStatus="ready"){
   need(Array.isArray(data.events)&&data.events.length<=100&&typeof data.truncated==="boolean","invalid catalog");
   const seen=new Set();
   const items=data.events.map(e=>{
@@ -25,11 +33,12 @@ function catalogView(data,includeSubmission=false){
       need(typeof e.submitted==="boolean","invalid submission status");
       item.submissionLabel=e.submitted?"提出済み":"未予想";
     }
-    return {...item,statusLabel:names[item.status]};
+    return {...item,statusLabel:statusLabel(item.status,writeStatus)};
   });
   return {items,truncated:data.truncated};
 }
-function snapshotView(s){
+function snapshotView(s,writeStatus="ready"){
+  const writable=writeStatus==="ready";
   const event=eventFields(s.eventId,s.name,s.sportType,s.status,s.deadline);
   const config=validateConfig(s.config);
   const byId=new Map(config.candidates.map(c=>[c.id,c]));
@@ -77,11 +86,11 @@ function snapshotView(s){
       return {playerId:r.playerId,name:r.name,rank:r.rank,score:r.score,detail};
     });
   }else need(s.result===null&&s.ranking.length===0,"unconfirmed result");
-  return {...event,statusLabel:s.status==="open"&&s.predictionsPublic?"締切・結果待ち":names[s.status],config,
+  return {...event,statusLabel:s.status==="open"&&s.predictionsPublic?"締切・結果待ち":statusLabel(s.status,writeStatus),config,
     candidates:config.candidates.map(c=>({id:c.id,label:c.label,multiplier:c.multiplierTenths/10})),
     ownPrediction:own,ownPicks:own?displayOrder(own):[],publishedPredictions:published,
     predictionsPublic:s.predictionsPublic,result,ranking,
-    actions:{save:s.canSubmit,edit:s.canManage&&s.status==="draft",open:s.canManage&&s.status==="draft",
-      close:s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:s.canManage&&s.status==="resultWait"&&published.length>0}};
+    actions:{save:writable&&s.canSubmit,edit:writable&&s.canManage&&s.status==="draft",open:writable&&s.canManage&&s.status==="draft",
+      close:writable&&s.canManage&&s.status==="open"&&s.predictionsPublic,reviewResult:writable&&s.canManage&&s.status==="resultWait"&&published.length>0}};
 }
-module.exports={catalogView,snapshotView,deadlineLabel};
+module.exports={catalogView,snapshotView,deadlineLabel,writeNotice};

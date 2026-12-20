@@ -1,8 +1,9 @@
 // REVIEW PROTOTYPE ONLY. A small DOM panel, deliberately not wired to app.js.
 "use strict";
-const {deadlineLabel}=require("./view-model.cjs");
+const {deadlineLabel,writeNotice}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const messages={
+  write_status_unknown:"保存状態を確認できないため、送信していません。再取得してください。",
   writes_paused:"保存を一時停止しています。今回の変更は保存されませんでした。予想の締切は変わりません。時間をおいて再取得してください。",
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
@@ -85,6 +86,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     status.setAttribute("role","status");
     button(root,"再取得","refresh",()=>controller.refresh(),busy);
     if(!v){add(root,"p","大会情報を取得してください。");return;}
+    if(!state.error&&state.writeStatus!=="ready")add(root,"p",writeNotice(state.writeStatus)).setAttribute("role","status");
     // A fresh draft review may reflect edits made since the last snapshot.
     const event=state.review?.kind==="draft"?state.review:v;
     add(root,"h2",event.name);add(root,"p",v.statusLabel+" / "+sportLabel(event.sportType));

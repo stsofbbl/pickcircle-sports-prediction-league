@@ -23,10 +23,12 @@ const config={version:1,candidates:["a","b","c","d"].map(id=>({id,label:id==="a"
 const pick={version:1,candidateIds:["a","b","c","d"]};
 const scope={actorId,leagueId,eventId};
 let snapshot={...scope,name:"<script>bad</script>",sportType:"baseball",deadline:"2027-01-01T00:00:00Z",config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
-let paused=false;
+let paused=false,readOnly=false;
+const writeStatus=args=>({data:{actorId:args.p_actor_id,leagueId:args.p_league_id,paused:readOnly}});
 const pauseError={code:"55000",message:"ranking writes paused",details:"internal-detail"};
 const calls=[];
 const controller=RankingFixture.createRankingController({client:{rpc:async(name,args)=>{
+ if(name.endsWith("_write_status"))return writeStatus(args);
  calls.push({name,args});
  if(name.endsWith("_snapshot"))return {data:snapshot};
  if(name.endsWith("_save")){
@@ -61,6 +63,9 @@ function fill(kind){
  snapshot={...snapshot,sportType:"custom-cup_9",status:"draft",canManage:true,canSubmit:false,deadline:draftDeadline};
  controller.select(scope);await panel.refresh();
  check(action("review-draft")&&root.textContent.includes("先着200人"),"draft review or capacity notice missing");
+ readOnly=true;await panel.refresh();
+ check(!action("review-draft")&&!action("open")&&root.textContent.includes("保存を一時停止"),"paused draft allowed management");
+ readOnly=false;await panel.refresh();
  snapshot={...snapshot,name:"大".repeat(119)+"🏆",sportType:"mma"};
  action("review-draft").click();await idle();
  check(root.querySelector("h2").textContent==="大".repeat(119)+"🏆"&&root.textContent.includes("総合格闘技（mma）")&&!root.textContent.includes("custom-cup_9"),"stale draft title or sport");
@@ -104,6 +109,10 @@ function fill(kind){
  check(controller.getState().view.ownPrediction.candidateIds.join(",")==="a,b,c,d","save not reloaded");
  check(root.textContent.includes("保存応答・再取得"),"confirmation not displayed");
  check(!root.querySelector("img")&&!root.querySelector("script"),"untrusted label was parsed as HTML");
+ readOnly=true;await panel.refresh();
+ check(!action("save")&&!root.textContent.includes("予想受付中")&&root.textContent.includes("あなたの予想")&&root.textContent.includes("締切は変わりません"),"paused prediction missing or editable");
+ check(root.scrollWidth<=root.clientWidth&&action("refresh").getBoundingClientRect().height>=44,"read-only detail overflows");
+ readOnly=false;await panel.refresh();
  paused=true;
  fill("own");action("save").click();await idle();
  check(!action("save")&&action("refresh")&&root.textContent.includes("保存を一時停止")&&root.textContent.includes("締切は変わりません"),"missing pause guidance");
@@ -135,6 +144,9 @@ function fill(kind){
  const detail=root.querySelector(".ranking-v1-score-list details");detail.open=true;
  check(detail.textContent.includes("10pt × 1 = 10pt")&&detail.querySelectorAll("li").length===4,"server score details missing");
  check(!action("finalize")&&!action("save"),"finalized edit allowed");
+ readOnly=true;await panel.refresh();
+ check(root.textContent.includes("ランキング")&&root.textContent.includes("25pt")&&!action("finalize"),"paused standings hidden");
+ readOnly=false;
  controller.select(null);panel.render();
  check(!root.textContent.includes("player")&&!root.textContent.includes("25pt"),"logout retained private view");
  panel.dispose();
@@ -143,6 +155,7 @@ function fill(kind){
  const catalogRow=e=>({id:e.eventId,name:e.name,sport_type:e.sportType,status:e.status,prediction_deadline:e.deadline});
  const wsCalls=[];
  const wsOptions={client:{rpc:async(name,args)=>{
+  if(name.endsWith("_write_status"))return writeStatus(args);
   wsCalls.push({name,args});
   if(name.endsWith("_list"))return {data:{actorId,leagueId,events:[...(created?[catalogRow(created)]:[]),catalogRow(existing),...catalogExtras],truncated:false}};
   if(name.endsWith("_create_draft")){
@@ -163,6 +176,9 @@ function fill(kind){
  check(!action("new-draft"),"member creation UI exposed");
  catalogExtras=Array.from({length:99},(_,i)=>catalogRow({...existing,eventId:"extra-"+i,name:i===0?existing.name:"Cup "+i,sportType:"soccer",deadline:"2027-01-02T01:00:00Z"}));
  await ws.setContext({actorId,leagueId,canManage:true});
+ readOnly=true;await ws.setContext({actorId,leagueId,canManage:true});
+ check(!action("new-draft")&&action("select-event")&&!root.textContent.includes("受付中")&&root.textContent.includes("保存を一時停止"),"paused catalog allowed creation");
+ readOnly=false;action("reload-catalog").click();await until(()=>!!action("new-draft"));
  const catalogButtons=[...root.querySelectorAll('[data-action="select-event"]')];
  check(catalogButtons.length===100&&(action("new-draft").compareDocumentPosition(catalogButtons[0])&Node.DOCUMENT_POSITION_FOLLOWING),"creation hidden behind long catalog");
  check(catalogButtons[0].textContent.includes("baseball")&&catalogButtons[0].textContent.includes("2027/01/01")&&catalogButtons[1].textContent.includes("soccer")&&catalogButtons[1].textContent.includes("2027/01/02")&&catalogButtons[1].textContent.includes("日本時間"),"same-name events not distinguishable by sport and deadline");
@@ -271,6 +287,10 @@ function fill(kind){
  check(!root.textContent.includes(savedId),"other actor saw pending draft");
  await ws.setContext({actorId,leagueId,canManage:true});
  check(action("verify-creation"),"pending lost after context change");
+ readOnly=true;
+ action("verify-creation").click();await until(()=>!!action("verify-creation"));
+ check(!action("retry-creation")&&root.textContent.includes("保存を一時停止")&&attempt===1,"paused pending offered retry");
+ readOnly=false;
  action("verify-creation").click();await until(()=>!!action("retry-creation"));
  action("retry-creation").click();await until(()=>!!action("verify-creation"));
  check(!action("retry-creation")&&root.textContent.includes("保存を一時停止")&&sessionStorage.getItem(journalKey)===unchangedJournal,"paused retry lost pending creation");
@@ -295,6 +315,7 @@ function fill(kind){
  const submitted=new Set([rows[100].id]);
  const eligible=rows.slice(100).map(e=>({...e,prediction_deadline:"2027-01-01T00:00:00.123456+00:00"}));
  const pages=RankingFixture.mountRankingWorkspace(root,{client:{rpc:async(name,args)=>{
+   if(name.endsWith("_write_status"))return writeStatus(args);
    const base={actorId:args.p_actor_id,leagueId:args.p_league_id};
    if(name.endsWith("_snapshot"))return {data:{...existing,eventId:args.p_event_id,name:"Selected cup"}};
    if(base.leagueId===otherClub)return {data:{...base,events:[],truncated:false}};
@@ -327,6 +348,9 @@ function fill(kind){
  change(search(),"Cup 0");
  await turn("accepting-only","Cup 100");
  check(acceptingCalls===1&&events().length===100&&!search().value&&root.textContent.includes("締切順"),"accepting scope");
+ readOnly=true;await turn("reload-catalog","Cup 100");
+ check(!root.textContent.includes("受付中")&&root.textContent.includes("締切前")&&root.textContent.includes("提出済み"),"paused accepting page inconsistent");
+ readOnly=false;
  check(events()[0].textContent.includes("提出済み")&&events()[1].textContent.includes("未予想"),"personal status missing");
  await turn("unsubmitted-only","Cup 101");
  check(!action("next-page")&&events().length===100&&events().every(e=>e.textContent.includes("未予想")),"unsubmitted page boundary");

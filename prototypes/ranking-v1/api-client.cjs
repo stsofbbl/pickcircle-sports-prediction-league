@@ -52,6 +52,9 @@ function createRankingApi({client,getScope}){
       &&JSON.stringify(config)===JSON.stringify(args.p_config),"draft response mismatch");
   }
   return Object.freeze({
+    writeStatus:()=>call("ranking_v1_api_write_status",{},false,data=>{
+      need(typeof data.paused==="boolean","invalid ranking write status");
+    }),
     createDraft:input=>{
       const s=capture();
       need(typeof s.eventId==="string"&&/^[0-9a-f]{8}-[0-9a-f]{4}-[48][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(s.eventId),"invalid creation ID");

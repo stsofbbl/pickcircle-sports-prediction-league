@@ -143,3 +143,14 @@ test("accepting requires a real personal submission flag and honors unsubmitted-
   await h.api.accepting(null,true);
   assert.equal(h.calls.at(-1).args.p_unsubmitted_only,true);
 });
+
+test("write status is club and account scoped, boolean only, with no event payload",async()=>{
+  const h=harness();
+  for(const patch of [{paused:null},{paused:"false"},{paused:0},{actorId:"other"},{leagueId:"other"}]){
+    h.respond(async()=>({data:{actorId,leagueId,paused:false,...patch}}));
+    await assert.rejects(h.api.writeStatus());
+  }
+  h.respond(async()=>({data:{actorId,leagueId,paused:true}}));
+  assert.equal((await h.api.writeStatus()).paused,true);
+  assert.deepEqual(h.calls.at(-1),{name:"ranking_v1_api_write_status",args:{p_actor_id:actorId,p_league_id:leagueId}});
+});
