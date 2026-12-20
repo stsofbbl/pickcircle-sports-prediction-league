@@ -23,11 +23,14 @@ const config={version:1,candidates:["a","b","c","d"].map(id=>({id,label:id==="a"
 const pick={version:1,candidateIds:["a","b","c","d"]};
 const scope={actorId,leagueId,eventId};
 let snapshot={...scope,name:"<script>bad</script>",sportType:"baseball",deadline:"2027-01-01T00:00:00Z",config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
+let paused=false;
+const pauseError={code:"55000",message:"ranking writes paused",details:"internal-detail"};
 const calls=[];
 const controller=RankingFixture.createRankingController({client:{rpc:async(name,args)=>{
  calls.push({name,args});
  if(name.endsWith("_snapshot"))return {data:snapshot};
  if(name.endsWith("_save")){
+  if(paused)return {error:pauseError};
   snapshot={...snapshot,ownPrediction:args.p_prediction};
   return {data:{...scope,prediction:args.p_prediction}};
  }
@@ -101,6 +104,12 @@ function fill(kind){
  check(controller.getState().view.ownPrediction.candidateIds.join(",")==="a,b,c,d","save not reloaded");
  check(root.textContent.includes("保存応答・再取得"),"confirmation not displayed");
  check(!root.querySelector("img")&&!root.querySelector("script"),"untrusted label was parsed as HTML");
+ paused=true;
+ fill("own");action("save").click();await idle();
+ check(!action("save")&&action("refresh")&&root.textContent.includes("保存を一時停止")&&root.textContent.includes("締切は変わりません"),"missing pause guidance");
+ check(!root.textContent.includes("internal-detail")&&!root.textContent.includes("保存応答・再取得"),"unsafe pause notice");
+ paused=false;action("refresh").click();await idle();
+ check(action("save")&&!root.textContent.includes("保存を一時停止")&&calls.filter(c=>c.name.endsWith("_save")).length===2,"refresh resent prediction or left stale pause");
  snapshot={...snapshot,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true,publishedPredictions:[]};
  controller.select(scope);await panel.refresh();
  check(!action("review-result")&&!action("finalize")&&root.textContent.includes("提出者ゼロ"),"zero submissions allowed futile finalize");
@@ -140,6 +149,7 @@ function fill(kind){
    attempt++;
    if(attempt===1){firstArgs=JSON.stringify(args);return {error:{message:"timeout"}};}
    check(JSON.stringify(args)===firstArgs,"creation retry changed ID or content");
+   if(attempt===2)return {error:pauseError};
    created={actorId,leagueId,eventId:args.p_event_id,name:args.p_name,sportType:args.p_sport,deadline:args.p_deadline,config:args.p_config,
     status:"draft",canManage:true,canSubmit:false,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
    return {data:{...created,revision:rev,recovered:true}};
@@ -262,9 +272,12 @@ function fill(kind){
  await ws.setContext({actorId,leagueId,canManage:true});
  check(action("verify-creation"),"pending lost after context change");
  action("verify-creation").click();await until(()=>!!action("retry-creation"));
+ action("retry-creation").click();await until(()=>!!action("verify-creation"));
+ check(!action("retry-creation")&&root.textContent.includes("保存を一時停止")&&sessionStorage.getItem(journalKey)===unchangedJournal,"paused retry lost pending creation");
+ action("verify-creation").click();await until(()=>!!action("retry-creation"));
  action("retry-creation").click();await until(()=>!!action("back-catalog"));
  check(root.textContent.includes("New Cup"),"created draft not displayed");
- check(attempt===2,"unexpected creation attempts");
+ check(attempt===3,"unexpected creation attempts");
  check(!sessionStorage.getItem("yoso:ranking-v1:pending:"+actorId+":"+leagueId),"completed creation retained journal");
  action("back-catalog").click();await until(()=>!!action("select-event"));
  action("select-event").click();await until(()=>!!action("back-catalog"));

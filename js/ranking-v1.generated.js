@@ -316,6 +316,7 @@ function createRankingController({client}){
   function current(s){need(scope===s,"ranking selection changed");}
   function errorKind(error,mutation,acknowledged){
     if(acknowledged)return "confirmed_reload_failed";
+    if(mutation&&error?.code==="55000"&&error.message==="ranking writes paused")return "writes_paused";
     if(error?.code==="PT409"&&error.message==="ranking prediction capacity reached")return "prediction_capacity_reached";
     if(error?.code==="PT409")return "conflict_reload_required";
     if(error?.code==="42501")return "denied_reload_required";
@@ -535,6 +536,7 @@ module.exports={sportLabel,normalizeDraft,multiplierTenths,toJstLocal,fromJstLoc
 const {deadlineLabel}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const messages={
+  writes_paused:"保存を一時停止しています。今回の変更は保存されませんでした。予想の締切は変わりません。時間をおいて再取得してください。",
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
   confirmed_reload_failed:"保存応答は確認済みです。再取得に失敗しました。再送せず再取得してください。",
@@ -693,7 +695,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
   render();
   return Object.freeze({render,refresh:()=>invoke(()=>controller.refresh()),dispose:()=>{disposed=true;root.replaceChildren();}});
 }
-module.exports={mountRankingPanel};
+module.exports={mountRankingPanel,pausedMessage:messages.writes_paused};
 
 },"./creation-journal.cjs":(module,exports,require)=>{
 // Review-only, tab-scoped creation journal. No tokens, predictions or scores.
@@ -743,7 +745,7 @@ module.exports={createCreationJournal};
 // Review-only navigation/creation shell. Role hint is not authorization.
 "use strict";
 const {createRankingController}=require("./controller.cjs");
-const {mountRankingPanel}=require("./panel.cjs");
+const {mountRankingPanel,pausedMessage}=require("./panel.cjs");
 const {deadlineLabel}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const {createCreationJournal}=require("./creation-journal.cjs");
@@ -772,7 +774,8 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     try{await operation(version);}
     catch(_){
       if(!current(version))return;
-      if(mode!=="catalog")message="操作結果を確認できません。再取得してください。";
+      if(mode==="pending"&&controller.getState().error==="writes_paused")message=pausedMessage;
+      else if(mode!=="catalog")message="操作結果を確認できません。再取得してください。";
       else message=controller.getState().error==="denied_reload_required"
         ?"クラブの所属・権限を確認してください。":"大会一覧を取得できませんでした。先頭から再取得してください。";
     }

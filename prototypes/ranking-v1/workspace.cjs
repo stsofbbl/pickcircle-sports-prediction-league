@@ -1,7 +1,7 @@
 // Review-only navigation/creation shell. Role hint is not authorization.
 "use strict";
 const {createRankingController}=require("./controller.cjs");
-const {mountRankingPanel}=require("./panel.cjs");
+const {mountRankingPanel,pausedMessage}=require("./panel.cjs");
 const {deadlineLabel}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const {createCreationJournal}=require("./creation-journal.cjs");
@@ -30,7 +30,8 @@ function mountRankingWorkspace(root,{client,newId=()=>globalThis.crypto.randomUU
     try{await operation(version);}
     catch(_){
       if(!current(version))return;
-      if(mode!=="catalog")message="操作結果を確認できません。再取得してください。";
+      if(mode==="pending"&&controller.getState().error==="writes_paused")message=pausedMessage;
+      else if(mode!=="catalog")message="操作結果を確認できません。再取得してください。";
       else message=controller.getState().error==="denied_reload_required"
         ?"クラブの所属・権限を確認してください。":"大会一覧を取得できませんでした。先頭から再取得してください。";
     }

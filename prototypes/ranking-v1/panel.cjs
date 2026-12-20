@@ -3,6 +3,7 @@
 const {deadlineLabel}=require("./view-model.cjs");
 const {mountDraftForm,sportLabel}=require("./draft-form.cjs");
 const messages={
+  writes_paused:"保存を一時停止しています。今回の変更は保存されませんでした。予想の締切は変わりません。時間をおいて再取得してください。",
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
   denied_reload_required:"操作できません。所属・権限を確認して再取得してください。",
   confirmed_reload_failed:"保存応答は確認済みです。再取得に失敗しました。再送せず再取得してください。",
@@ -161,4 +162,4 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
   render();
   return Object.freeze({render,refresh:()=>invoke(()=>controller.refresh()),dispose:()=>{disposed=true;root.replaceChildren();}});
 }
-module.exports={mountRankingPanel};
+module.exports={mountRankingPanel,pausedMessage:messages.writes_paused};

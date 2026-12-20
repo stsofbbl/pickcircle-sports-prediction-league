@@ -126,3 +126,22 @@ test("a full event reports a rejected new submission without retrying",async()=>
  assert.equal(h.controller.getState().error,"prediction_capacity_reached");
  assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_snapshot","ranking_v1_api_save"]);
 });
+
+test("only a matching rejected write reports a pause, with no automatic retry",async()=>{
+ const paused={code:"55000",message:"ranking writes paused"};
+ for(const [error,expected] of [[paused,"writes_paused"],[{...paused,message:"ranking save not confirmed"},"unconfirmed_reload_required"],
+  [{...paused,code:"500"},"unconfirmed_reload_required"]]){
+  const h=harness();await h.controller.refresh();
+  h.respond(async()=>({error}));
+  await assert.rejects(h.controller.save(pick));
+  assert.equal(h.controller.getState().error,expected);
+  assert.equal(h.controller.getState().view,null);
+  assert.deepEqual(h.calls.map(c=>c.name),["ranking_v1_api_snapshot","ranking_v1_api_save"]);
+ }
+ const h=harness();await h.controller.refresh();
+ h.respond(async name=>name.endsWith("_save")?{data:{actorId,leagueId,eventId,prediction:pick}}:{error:paused});
+ await assert.rejects(h.controller.save(pick));
+ assert.equal(h.controller.getState().error,"confirmed_reload_failed");
+ await assert.rejects(h.controller.refresh());
+ assert.equal(h.controller.getState().error,"load_failed");
+});

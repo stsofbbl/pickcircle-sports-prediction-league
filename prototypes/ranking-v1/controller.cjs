@@ -22,6 +22,7 @@ function createRankingController({client}){
   function current(s){need(scope===s,"ranking selection changed");}
   function errorKind(error,mutation,acknowledged){
     if(acknowledged)return "confirmed_reload_failed";
+    if(mutation&&error?.code==="55000"&&error.message==="ranking writes paused")return "writes_paused";
     if(error?.code==="PT409"&&error.message==="ranking prediction capacity reached")return "prediction_capacity_reached";
     if(error?.code==="PT409")return "conflict_reload_required";
     if(error?.code==="42501")return "denied_reload_required";
