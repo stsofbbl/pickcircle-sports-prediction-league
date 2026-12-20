@@ -90,4 +90,4 @@ async function verifySchedule(sql, { actor, script, contend, history, save }) {
   assert.equal(history(), before);
 }
 
-module.exports = { verifySchedule };
+module.exports = { verifySchedule, rows, schedule, checkSchedule, resultHistory };

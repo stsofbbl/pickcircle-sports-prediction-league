@@ -274,20 +274,30 @@ async function browser(){
   await m.call("choose",name);
   console.log("PASS: authenticated member found the newly opened event without another HTTP request");
   const other=[ids[1],ids[0],ids[3],ids[2]];
-  const beforePause=saveCalls;
-  sql("SET yoso.http_fixture='on';"+read("tests/sql/ranking-hold-apply.sql"));
-  try{
-    // Owner has an older editable view. Member reloads during the pause.
-    await a.call("pausedSave",ids);
-    const held=await m.call("refresh","保存を一時停止");
-    assert.ok(held.includes("閲覧のみ")&&!held.includes("予想受付中"));
-    assert.equal(saveCalls,beforePause,"paused client dispatched a save");
-  }finally{
-    sql("SET yoso.http_fixture='on';"+read("tests/sql/ranking-hold-resume.sql"));
+  async function checkPause(stop,resume){
+    const beforePause=saveCalls;
+    sql(stop);
+    try{
+      // Owner has an older editable view. Member reloads during the pause.
+      await a.call("pausedSave",ids);
+      const held=await m.call("refresh","保存を一時停止");
+      assert.ok(held.includes("閲覧のみ")&&!held.includes("予想受付中"));
+      assert.equal(saveCalls,beforePause,"paused client dispatched a save");
+    }finally{
+      sql(resume);
+    }
+    await a.call("refresh","予想受付中");
+    await m.call("refresh","予想受付中");
+    assert.equal(saveCalls,beforePause,"resume retried a prediction automatically");
   }
-  await a.call("refresh","予想受付中");
-  assert.equal(saveCalls,beforePause,"resume retried a prediction automatically");
+  const fixture="SET yoso.http_fixture='on';";
+  await checkPause(fixture+read("tests/sql/ranking-hold-apply.sql"),fixture+read("tests/sql/ranking-hold-resume.sql"));
   console.log("PASS: authenticated pause, stale form blocked before save, read-only refresh and resume");
+  // The HTTP fixture is discarded on exit. Exercise the rest of the lifecycle
+  // under the alternative triggers, using the same client contract.
+  sql(fixture+read("tests/sql/ranking-hold-switch.sql"));
+  await checkPause("SELECT ranking_v1_private.set_hold(true);","SELECT ranking_v1_private.set_hold(false);");
+  console.log("PASS: authenticated single-row pause and resume, no automatic save");
   await a.call("save",ids);
   await m.call("verifyStatus",name,"未予想");
   await m.call("save",other);

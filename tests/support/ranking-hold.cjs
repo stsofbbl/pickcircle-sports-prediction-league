@@ -4,11 +4,13 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { verifySchedule } = require("./ranking-hold-schedule.cjs");
 const { verifyMembership } = require("./ranking-hold-membership.cjs");
+const { verifySwitch } = require("./ranking-hold-switch.cjs");
 const database = "ranking_hold_test";
 const script = (name) => fs.readFileSync(path.join(__dirname, "../sql/ranking-hold-" + name + ".sql"), "utf8");
 
-function actor(user) {
+function actor(user, setup = "") {
   return `BEGIN;
+    ${setup}
     SET LOCAL SESSION AUTHORIZATION authenticator;
     SET LOCAL request.jwt.claim.sub='00000000-0000-0000-0000-00000000000${user}';
     SET LOCAL ROLE authenticated;`;
@@ -88,7 +90,7 @@ function prepareWrites(sql, club, cup, pick) {
 }
 
 async function verifyHold(t, source, { club, cup, picks, revision, dataDigest, verifyGate, finalize }) {
-  for (const name of ["apply", "resume"]) {
+  for (const name of ["apply", "resume", "switch", "unswitch"]) {
     assert.throws(() => source.sql(script(name)), /wrong test database/);
   }
   const sql = source.restoreCopy(database);
@@ -169,6 +171,14 @@ async function verifyHold(t, source, { club, cup, picks, revision, dataDigest, v
       contend: (statement, transition, begin) => contend(source, sql, statement, "RowExclusiveLock",
         transition, { relation: "results", begin }),
     });
+  });
+  await t.test("a dedicated hold row lets standings and Koshien sync proceed during transitions", async () => {
+    await verifySwitch(sql, {
+      open: () => source.openSession(database), actor, script, history, save: saves[0], club, cup,
+      changePick: saves[1], expected: picks[1], writes,
+      submitBoth: (paused) => simultaneousSaves(source, sql, saves, paused),
+    });
+    verifyGate(sql);
   });
   await t.test("removed and deleted members lose access without erasing picks or scores", () => {
     verifyMembership(sql, { actor, script, club, cup, save: saves[0], history });
