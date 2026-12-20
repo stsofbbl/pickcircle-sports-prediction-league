@@ -162,7 +162,7 @@ window.fixture={
  },
  async conflictSave(ids){
   fill("own",ids);
-  await action("save",()=>root.textContent.includes("提出内容が変わったため")&&!button("save"));
+  await action("save",()=>root.textContent.includes("この画面の情報が古いため")&&!button("save"));
   check(!root.textContent.includes("Browser team")&&!root.textContent.includes("保存応答・再取得"),"stale save displayed as successful");
   return true;
  },

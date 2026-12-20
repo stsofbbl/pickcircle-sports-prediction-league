@@ -2,6 +2,8 @@
 const assert = require("node:assert/strict");
 const { verifyCheckedSave, installComparison, removeComparison } = require("./ranking-checked-save.cjs");
 const { verifyComparisonDrift, verifyLegacyRecovery, verifyQueuedClient, verifyPausedRestore } = require("./ranking-comparison-cutover.cjs");
+const { verifyQueuedSnapshot } = require("./ranking-member-view.cjs");
+const { verifyRejoin } = require("./ranking-rejoin.cjs");
 const { verifyDeadline } = require("./ranking-deadline.cjs");
 const { verifyCheckedCapacity } = require("./ranking-checked-capacity.cjs");
 const { holding } = require("./ranking-hold-switch.cjs");
@@ -23,7 +25,7 @@ function interruptRemoval(run, remove) {
   assert.equal(run("SELECT ranking_v1_private.gate_intact();"), "t");
 }
 
-async function verifyRecovery(t, source, { actor, script, club, cup, restoreWithRoles, verifyGate }) {
+async function verifyRecovery(t, source, { createDatabase, actor, script, club, cup, restoreWithRoles, verifyGate }) {
   const { sql } = source;
   const status = `SELECT public.ranking_v1_api_write_status('${club}',auth.uid());`;
   const paused = (run) => JSON.parse(run(actor(2) + status + "COMMIT;")).paused;
@@ -73,6 +75,18 @@ async function verifyRecovery(t, source, { actor, script, club, cup, restoreWith
     const restore = db => restoreWithRoles(child, db);
     await verifyPausedRestore(restore(source), restore, { actor, club, cup, save, toggle, paused, snapshot,
       original, changed, history, verifyPrivacy });
+    assert.equal(history(sql), before);
+  });
+  await t.test("queued snapshot retains its version and only one same-order save commits", async child => {
+    const isolated = restoreWithRoles(child, source);
+    installComparison(isolated.sql);
+    await verifyQueuedSnapshot(isolated, { actor, club, cup, original, changed });
+    assert.equal(history(sql), before);
+  });
+  await t.test("rejoin needs consent and approval before editing the retained prediction", child => {
+    const isolated = restoreWithRoles(child, source);
+    installComparison(isolated.sql);
+    verifyRejoin(isolated, createDatabase, { actor, club, cup, original, changed });
     assert.equal(history(sql), before);
   });
   await t.test("two devices cannot overwrite a concurrent prediction or recreate a removed one", async child => {

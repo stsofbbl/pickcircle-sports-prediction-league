@@ -166,10 +166,18 @@ function fill(kind,ids=pick.candidateIds){
  lost=false;
  snapshot={...snapshot,ownPrediction:pick};
  fill("own",["d","c","b","a"]);action("save").click();await idle();
- check(!action("save")&&root.textContent.includes("提出内容が変わったため")&&!root.textContent.includes("internal-detail"),"missing conflict guidance");
+ check(!action("save")&&root.textContent.includes("この画面の情報が古いため")&&!root.textContent.includes("internal-detail"),"missing conflict guidance");
+ check(action("refresh").textContent==="最新の予想を確認"&&document.activeElement===action("refresh"),"missing conflict recovery action");
  check(root.scrollWidth<=root.clientWidth&&action("refresh").getBoundingClientRect().height>=44,"conflict notice overflow");
  action("refresh").click();await idle();
  check(root.querySelector('[data-pick="own-0"]').value==="a"&&action("save").disabled,"conflict reload did not restore server order");
+ snapshot={...snapshot,pickRevision:null};
+ action("refresh").click();await idle();
+ check(!action("save")&&!root.querySelector("form")&&root.textContent.includes("ページを開き直してください")
+   &&!root.textContent.includes("大会情報を取得してください")&&root.scrollWidth<=root.clientWidth,"missing version recovery guidance");
+ snapshot={...snapshot,pickRevision:playerId};
+ action("refresh").click();await idle();
+ check(action("save").disabled&&!root.textContent.includes("ページを開き直してください"),"version refresh failed");
  snapshot={...snapshot,status:"open",canManage:false,canSubmit:false,predictionsPublic:true,ownPrediction:null,publishedPredictions:[]};
  await panel.refresh();
  const hasProvisionalNotice=()=>[...root.querySelectorAll("p")].some(p=>p.textContent.includes("暫定")&&p.textContent.includes("「再取得」を押してください"));

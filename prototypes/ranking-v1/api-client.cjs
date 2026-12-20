@@ -5,6 +5,7 @@ const { validateConfig, validatePrediction, validateResult } = require("./contra
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REV=/^[0-9a-f]{32}$/;
 function need(condition,message){if(!condition)throw new Error(message);}
+class PickRevisionUnavailable extends Error {}
 function createRankingApi({client,getScope,includeStatus=false}){
   need(client&&typeof client.rpc==="function"&&typeof getScope==="function","ranking API unavailable");
   const capture=()=>{
@@ -108,7 +109,7 @@ function createRankingApi({client,getScope,includeStatus=false}){
       const config=validateConfig(data.config);
       need(["draft","open","resultWait","finalized"].includes(data.status)&&typeof data.predictionsPublic==="boolean"
         &&typeof data.canSubmit==="boolean"&&typeof data.canManage==="boolean"&&Array.isArray(data.ranking)&&Array.isArray(data.publishedPredictions),"invalid ranking snapshot");
-      need(typeof data.pickRevision==="string"&&UUID.test(data.pickRevision),"invalid pick revision");
+      if(typeof data.pickRevision!=="string"||!UUID.test(data.pickRevision))throw new PickRevisionUnavailable("invalid pick revision");
       if(data.ownPrediction!==null)validatePrediction(data.ownPrediction,config);
       if(!data.predictionsPublic)need(data.publishedPredictions.length===0,"unexpected prediction publication");
       if(data.status==="finalized"){
@@ -135,4 +136,4 @@ function createRankingApi({client,getScope,includeStatus=false}){
     }
   });
 }
-module.exports={createRankingApi};
+module.exports={createRankingApi,PickRevisionUnavailable};

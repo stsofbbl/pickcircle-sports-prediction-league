@@ -1,7 +1,7 @@
 // Review-only controller for the future online ranking page.
 // One operation per scope, no local fallback, no implicit confirmation or retries.
 "use strict";
-const {createRankingApi}=require("./api-client.cjs");
+const {createRankingApi,PickRevisionUnavailable}=require("./api-client.cjs");
 const {validatePrediction,validateResult}=require("./contract.cjs");
 const {catalogView,snapshotView}=require("./view-model.cjs");
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -28,6 +28,7 @@ function createRankingController({client}){
   function current(s){need(scope===s,"ranking selection changed");}
   function errorKind(error,mutation,acknowledged,attempt){
     if(acknowledged)return "confirmed_reload_failed";
+    if(error instanceof PickRevisionUnavailable)return "prediction_version_unavailable";
     if(attempt==="save"&&error?.code==="PT409"&&error.message==="ranking prediction changed")return "prediction_changed";
     if(attempt==="save"&&error?.code==="22023")return "prediction_rejected";
     if(attempt==="save"&&error?.code==="42501"&&error.message==="ranking prediction closed or unauthorized")return "prediction_closed_or_denied";

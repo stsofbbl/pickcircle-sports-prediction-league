@@ -85,6 +85,7 @@ const { validateConfig, validatePrediction, validateResult } = require("./contra
 const UUID=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const REV=/^[0-9a-f]{32}$/;
 function need(condition,message){if(!condition)throw new Error(message);}
+class PickRevisionUnavailable extends Error {}
 function createRankingApi({client,getScope,includeStatus=false}){
   need(client&&typeof client.rpc==="function"&&typeof getScope==="function","ranking API unavailable");
   const capture=()=>{
@@ -188,7 +189,7 @@ function createRankingApi({client,getScope,includeStatus=false}){
       const config=validateConfig(data.config);
       need(["draft","open","resultWait","finalized"].includes(data.status)&&typeof data.predictionsPublic==="boolean"
         &&typeof data.canSubmit==="boolean"&&typeof data.canManage==="boolean"&&Array.isArray(data.ranking)&&Array.isArray(data.publishedPredictions),"invalid ranking snapshot");
-      need(typeof data.pickRevision==="string"&&UUID.test(data.pickRevision),"invalid pick revision");
+      if(typeof data.pickRevision!=="string"||!UUID.test(data.pickRevision))throw new PickRevisionUnavailable("invalid pick revision");
       if(data.ownPrediction!==null)validatePrediction(data.ownPrediction,config);
       if(!data.predictionsPublic)need(data.publishedPredictions.length===0,"unexpected prediction publication");
       if(data.status==="finalized"){
@@ -215,7 +216,7 @@ function createRankingApi({client,getScope,includeStatus=false}){
     }
   });
 }
-module.exports={createRankingApi};
+module.exports={createRankingApi,PickRevisionUnavailable};
 
 },"./view-model.cjs":(module,exports,require)=>{
 // Review-only view adapter. No DOM, HTML, local storage or local score calculation.
@@ -322,7 +323,7 @@ module.exports={catalogView,snapshotView,deadlineLabel,writeNotice};
 // Review-only controller for the future online ranking page.
 // One operation per scope, no local fallback, no implicit confirmation or retries.
 "use strict";
-const {createRankingApi}=require("./api-client.cjs");
+const {createRankingApi,PickRevisionUnavailable}=require("./api-client.cjs");
 const {validatePrediction,validateResult}=require("./contract.cjs");
 const {catalogView,snapshotView}=require("./view-model.cjs");
 const uuid=/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -349,6 +350,7 @@ function createRankingController({client}){
   function current(s){need(scope===s,"ranking selection changed");}
   function errorKind(error,mutation,acknowledged,attempt){
     if(acknowledged)return "confirmed_reload_failed";
+    if(error instanceof PickRevisionUnavailable)return "prediction_version_unavailable";
     if(attempt==="save"&&error?.code==="PT409"&&error.message==="ranking prediction changed")return "prediction_changed";
     if(attempt==="save"&&error?.code==="22023")return "prediction_rejected";
     if(attempt==="save"&&error?.code==="42501"&&error.message==="ranking prediction closed or unauthorized")return "prediction_closed_or_denied";
@@ -656,7 +658,8 @@ const messages={
   write_status_unknown:"保存状態を確認できないため、送信していません。再取得してください。",
   writes_paused:"保存を一時停止しています。今回の変更は保存されませんでした。予想の締切は変わりません。時間をおいて再取得してください。",
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
-  prediction_changed:"提出内容が変わったため、今回の変更は保存されませんでした。「再取得」で最新の予想を確認してください。",
+  prediction_changed:"この画面の情報が古いため、今回の変更は保存されませんでした。最新の予想を確認してから編集してください。",
+  prediction_version_unavailable:"予想の更新状況を確認できません。「再取得」を押しても解決しない場合は、ページを開き直してください。",
   prediction_rejected:"予想を保存できませんでした。再取得しても解決しない場合は主催者にご相談ください。",
   prediction_closed_or_denied:"今回の予想は保存されませんでした。締切を過ぎたか、提出権限がない可能性があります。「再取得」で提出状況を確認してください。",
   write_lock_conflict:"ほかの処理と重なり、今回の操作は完了しませんでした。少し待って「再取得」で状態を確認してください。",
@@ -751,8 +754,13 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     root.replaceChildren();
     const status=add(root,"p",state.error?messages[state.error]||"再取得してください。":busy?"通信中…":notices[state.notice]||"");
     status.setAttribute("role","status");
-    button(root,"再取得","refresh",()=>controller.refresh(),busy);
-    if(!v){add(root,"p","大会情報を取得してください。");return;}
+    const stale=state.error==="prediction_changed";
+    const refresh=button(root,stale?"最新の予想を確認":"再取得","refresh",()=>controller.refresh(),busy);
+    if(stale&&doc.activeElement===doc.body)refresh.focus();
+    if(!v){
+      if(!state.error&&!busy)add(root,"p","大会情報を取得してください。");
+      return;
+    }
     if(!state.error&&state.writeStatus!=="ready")add(root,"p",writeNotice(state.writeStatus)).setAttribute("role","status");
     // A fresh draft review may reflect edits made since the last snapshot.
     const event=state.review?.kind==="draft"?state.review:v;

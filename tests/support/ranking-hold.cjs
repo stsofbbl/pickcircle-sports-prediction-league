@@ -187,7 +187,7 @@ async function verifyHold(t, source, { club, cup, picks, revision, dataDigest, v
     });
     verifyGate(sql);
   });
-  await verifyRecovery(t, copy, { actor, script, club, cup, restoreWithRoles, verifyGate });
+  await verifyRecovery(t, copy, { createDatabase: source.createDatabase, actor, script, club, cup, restoreWithRoles, verifyGate });
   await t.test("removed and deleted members lose access without erasing picks or scores", () => {
     verifyMembership(sql, { actor, script, club, cup, save: saves[0], history });
   });

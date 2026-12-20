@@ -13,7 +13,8 @@ const messages={
   write_status_unknown:"保存状態を確認できないため、送信していません。再取得してください。",
   writes_paused:"保存を一時停止しています。今回の変更は保存されませんでした。予想の締切は変わりません。時間をおいて再取得してください。",
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
-  prediction_changed:"提出内容が変わったため、今回の変更は保存されませんでした。「再取得」で最新の予想を確認してください。",
+  prediction_changed:"この画面の情報が古いため、今回の変更は保存されませんでした。最新の予想を確認してから編集してください。",
+  prediction_version_unavailable:"予想の更新状況を確認できません。「再取得」を押しても解決しない場合は、ページを開き直してください。",
   prediction_rejected:"予想を保存できませんでした。再取得しても解決しない場合は主催者にご相談ください。",
   prediction_closed_or_denied:"今回の予想は保存されませんでした。締切を過ぎたか、提出権限がない可能性があります。「再取得」で提出状況を確認してください。",
   write_lock_conflict:"ほかの処理と重なり、今回の操作は完了しませんでした。少し待って「再取得」で状態を確認してください。",
@@ -108,8 +109,13 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     root.replaceChildren();
     const status=add(root,"p",state.error?messages[state.error]||"再取得してください。":busy?"通信中…":notices[state.notice]||"");
     status.setAttribute("role","status");
-    button(root,"再取得","refresh",()=>controller.refresh(),busy);
-    if(!v){add(root,"p","大会情報を取得してください。");return;}
+    const stale=state.error==="prediction_changed";
+    const refresh=button(root,stale?"最新の予想を確認":"再取得","refresh",()=>controller.refresh(),busy);
+    if(stale&&doc.activeElement===doc.body)refresh.focus();
+    if(!v){
+      if(!state.error&&!busy)add(root,"p","大会情報を取得してください。");
+      return;
+    }
     if(!state.error&&state.writeStatus!=="ready")add(root,"p",writeNotice(state.writeStatus)).setAttribute("role","status");
     // A fresh draft review may reflect edits made since the last snapshot.
     const event=state.review?.kind==="draft"?state.review:v;

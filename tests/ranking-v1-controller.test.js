@@ -485,3 +485,43 @@ test("save binds the revision seen with the pick even when the order returned to
   assert.equal(h.calls.at(-1).args.p_pick_revision,playerId);
   assert.equal(h.controller.getState().view,null);
 });
+
+test("missing or malformed pick version requires reopening without exposing a stale form",async()=>{
+  for(const pickRevision of [undefined,null,"old"]){
+    const h=harness();await h.controller.refresh();
+    h.respond(()=>({data:{...base,pickRevision}}));
+    await assert.rejects(h.controller.refresh());
+    assert.equal(h.controller.getState().error,"prediction_version_unavailable");
+    assert.equal(h.controller.getState().view,null);
+    await assert.rejects(h.controller.save(pick));
+    h.respond(()=>({data:base}));
+    await h.controller.refresh();
+    assert.equal(h.controller.getState().error,null);
+    assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,0);
+  }
+});
+
+test("an acknowledged save retains its receipt when reload lacks the version",async()=>{
+  const h=harness();await h.controller.refresh();
+  h.respond(name=>name.endsWith("_save")?{data:{actorId,leagueId,eventId,prediction:pick}}
+    :{data:{...base,ownPrediction:pick,pickRevision:null}});
+  await assert.rejects(h.controller.save(pick));
+  assert.equal(h.controller.getState().error,"confirmed_reload_failed");
+  assert.equal(h.controller.getState().view,null);
+  h.respond(()=>({data:{...base,ownPrediction:pick}}));
+  await h.controller.refresh();
+  assert.equal(h.controller.getState().notice,"prediction_matches");
+  assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,1);
+});
+
+test("a paused preflight keeps the stop notice if the read-only snapshot lacks a version",async()=>{
+  const h=harness();await h.controller.refresh();
+  h.status(()=>({data:{actorId,leagueId,paused:true}}));
+  h.set({...base,pickRevision:null});
+  await assert.rejects(h.controller.save(pick));
+  assert.equal(h.controller.getState().error,"writes_paused");
+  assert.equal(h.controller.getState().view,null);
+  await assert.rejects(h.controller.refresh());
+  assert.equal(h.controller.getState().error,"prediction_version_unavailable");
+  assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,0);
+});
