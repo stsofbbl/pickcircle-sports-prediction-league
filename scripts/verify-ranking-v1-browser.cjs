@@ -369,10 +369,16 @@ function fill(kind){
    b.click();await until(()=>!!action("select-event"));
    check(events()[0].textContent.startsWith(title+" /"),"wrong first event "+title);
  }
+ function checkUnfilteredLabels(){
+   const rows=events();
+   check(rows.length>0,"empty unfiltered page");
+   check(rows.every(e=>e.textContent.includes("受付状況は詳細へ")&&!e.textContent.includes("予想受付中")),"unverified acceptance on unfiltered page");
+ }
+ checkUnfilteredLabels();
  check(!action("prev-page")&&acceptingCalls===0,"unexpected initial navigation");
  change(search(),"Cup 0");
  await turn("accepting-only","Cup 100");
- check(acceptingCalls===1&&events().length===100&&!search().value&&root.textContent.includes("締切順"),"accepting scope");
+ check(events()[0].textContent.includes("予想受付中")&&acceptingCalls===1&&events().length===100&&!search().value&&root.textContent.includes("締切順"),"accepting scope");
  readOnly=true;await turn("reload-catalog","Cup 100");
  check(!root.textContent.includes("受付中")&&root.textContent.includes("締切前")&&root.textContent.includes("提出済み"),"paused accepting page inconsistent");
  readOnly=false;
@@ -404,6 +410,9 @@ function fill(kind){
  check(!events().length&&root.textContent.includes("受付中の大会はありません"),"expired events visible");
  await turn("all-events","Cup 0");
  check(!filter().value&&!action("prev-page"),"all events retained accepting state");
+ checkUnfilteredLabels();
+ await turn("next-page","Cup 100");checkUnfilteredLabels();
+ await turn("prev-page","Cup 0");checkUnfilteredLabels();
  expired=false;
  await turn("accepting-only","Cup 100");
  delayPage=true;action("reload-catalog").click();await until(()=>!!finishPage);

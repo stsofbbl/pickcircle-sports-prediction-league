@@ -240,17 +240,20 @@ function writeNotice(status){
 function statusLabel(status,writeStatus){
   return status==="open"&&writeStatus!=="ready"?"閲覧のみ":names[status];
 }
-function catalogView(data,includeSubmission=false,writeStatus="ready"){
+function catalogView(data,acceptingOnly=false,writeStatus="ready"){
   need(Array.isArray(data.events)&&data.events.length<=100&&typeof data.truncated==="boolean","invalid catalog");
   const seen=new Set();
   const items=data.events.map(e=>{
     const item=eventFields(e.id,e.name,e.sport_type,e.status,e.prediction_deadline);
     need(!seen.has(item.eventId),"duplicate event");seen.add(item.eventId);
-    if(includeSubmission){
+    if(acceptingOnly){
       need(typeof e.submitted==="boolean","invalid submission status");
       item.submissionLabel=e.submitted?"提出済み":"未予想";
     }
-    return {...item,statusLabel:statusLabel(item.status,writeStatus)};
+    // An open event may already be past its deadline. Only the accepting
+    // query filters on the server clock. The detail checks canSubmit.
+    const unchecked=!acceptingOnly&&item.status==="open"&&writeStatus==="ready";
+    return {...item,statusLabel:unchecked?"受付状況は詳細へ":statusLabel(item.status,writeStatus)};
   });
   return {items,truncated:data.truncated};
 }

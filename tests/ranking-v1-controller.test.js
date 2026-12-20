@@ -43,6 +43,21 @@ test("catalog preserves server truncation and rejects duplicate IDs",()=>{
   assert.equal(catalogView({events:[row],truncated:true}).truncated,true);
   assert.throws(()=>catalogView({events:[row,row],truncated:false}));
 });
+test("only a server-filtered catalog can advertise an open event as accepting",()=>{
+  const row={id:eventId,name:"Cup",sport_type:"baseball",status:"open",submitted:false};
+  const label=(event,accepting=false,mode="ready")=>
+    catalogView({events:[event],truncated:false},accepting,mode).items[0].statusLabel;
+  for(const prediction_deadline of ["2001-01-01T00:00:00Z","2099-12-31T23:59:59Z"]){
+    const event={...row,prediction_deadline};
+    assert.equal(label(event),"受付状況は詳細へ");
+    assert.equal(label(event,true),"予想受付中");
+    for(const mode of ["paused","unknown"])for(const filtered of [false,true]){
+      assert.equal(label(event,filtered,mode),"閲覧のみ");
+    }
+    assert.equal(label({...event,status:"resultWait"}),"結果待ち");
+    assert.equal(label({...event,status:"finalized"}),"結果確定");
+  }
+});
 test("save is server-confirmed then reloaded, no automatic retry",async()=>{
   const h=harness();await h.controller.refresh();
   h.respond(async(name,args)=>name.endsWith("_save")?{data:{actorId,leagueId,eventId,prediction:args.p_prediction}}:{data:{...base,ownPrediction:pick}});
