@@ -144,10 +144,17 @@ test("scoped review rejects mixed or malformed queues and never retries on the l
   assert.ok(calls.every(name => name === "club_review_queue"));
   const args = { leagueId, requestId: row.request_id, reviewKey: row.review_key, approve: false };
   calls.length = 0;
-  assert.equal(await league.reviewJoinRequest({ ...args, reviewKey: undefined }), null);
+  assert.equal((await league.reviewJoinRequest({ ...args, reviewKey: undefined })).invalidReceipt, true);
+  assert.equal(await loadService(client).league.reviewRecord(args), null);
+  assert.equal(await league.reviewRecord({ ...args, requestId: "invalid" }), null);
   reply = { error: { code: "PGRST202" } };
   await assert.rejects(league.reviewJoinRequest(args), error => error.code === "PGRST202");
-  reply = { data: [row, row] };
+  reply = { data: null };
   assert.equal(await league.reviewJoinRequest(args), null);
-  assert.deepEqual(calls, ["decide_club_request", "decide_club_request"]);
+  const malformed = [[row, row], [], [null], row];
+  for (const data of malformed) {
+    reply = { data };
+    assert.equal((await league.reviewJoinRequest(args)).invalidReceipt, true);
+  }
+  assert.deepEqual(calls, Array(2 + malformed.length).fill("decide_club_request"));
 });

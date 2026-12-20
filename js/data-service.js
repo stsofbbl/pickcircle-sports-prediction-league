@@ -716,14 +716,22 @@
     return (await clubRpc("list_pending_club_join_requests", { p_league_id: String(leagueId || "").trim() })) || [];
   }
 
+  async function readMyClubReview({ leagueId, requestId } = {}) {
+    if (!scopedReviews || !isReviewUuid(leagueId) || !isReviewUuid(requestId)) return null;
+    return clubRpc("my_club_review", { p_league_id: leagueId, p_request_id: requestId });
+  }
+
   async function reviewClubJoinRequest({ requestId, approve, leagueId, reviewKey } = {}) {
     if (scopedReviews) {
       if (!isReviewUuid(requestId) || !isReviewUuid(reviewKey) || !isReviewUuid(leagueId)
-          || typeof approve !== "boolean") return null;
+          || typeof approve !== "boolean") return { invalidReceipt: true };
       const receipts = await clubRpc("decide_club_request", {
         p_league_id: leagueId, p_request_id: requestId, p_review_key: reviewKey, p_approve: approve,
       });
-      return Array.isArray(receipts) && receipts.length === 1 ? receipts[0] : null;
+      // Only absence permits a follow-up read. Never reconcile conflicting receipts.
+      if (receipts == null) return null;
+      if (!Array.isArray(receipts) || receipts.length !== 1 || !receipts[0]) return { invalidReceipt: true };
+      return receipts[0];
     }
     const rows = await clubRpc("review_club_join_request", {
       p_request_id: String(requestId || "").trim(),
@@ -1623,6 +1631,7 @@
       scopedReviews,
       listPendingJoinRequests: listPendingClubJoinRequests,
       reviewJoinRequest: reviewClubJoinRequest,
+      reviewRecord: readMyClubReview,
       renameClub,
       deleteClub,
       removeMember: removeClubMember,

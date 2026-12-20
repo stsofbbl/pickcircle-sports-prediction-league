@@ -11,7 +11,7 @@ const id = (n) => "00000000-0000-0000-0000-" + String(n).padStart(12, "0");
 const clubId = id(10);
 
 // Runs inside the fixture page, after data-service.js and before app.js.
-function installScenario({ user, owner, approve, loseResponse, width, clubName, scoped, archived, uncertain }) {
+function installScenario({ user, owner, approve, loseResponse, width, clubName, scoped, archived, uncertain, reconciled }) {
   const errors = [];
   window.addEventListener("error", (e) => errors.push(e.message));
   window.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
@@ -74,7 +74,9 @@ function installScenario({ user, owner, approve, loseResponse, width, clubName, 
         press(document.querySelector('#settings [data-club-approve="' + approve + '"]'));
         await waitFor(() => !clubPathwayState.busy && !button("review"), "review completion");
         if (uncertain) {
-          check(clubPathwayState.message.includes("審査結果を確認できません"), "missing reload guidance");
+          const expected = reconciled ? (approve ? "現在の審査記録は承認です" : "現在の審査記録は拒否です") : "審査結果を確認できません";
+          check(document.querySelector("#settings").innerText.includes(expected), "missing review guidance");
+          check(!/承認しました|拒否しました/.test(clubPathwayState.message), "uncertain write claimed as successful");
           check(!document.body.innerText.includes("internal-detail"), "raw error displayed");
         } else {
           check(clubPathwayState.message.includes(approve ? "承認しました" : "拒否しました"), "review outcome");

@@ -446,3 +446,44 @@ test("scoped decisions hide archived approval and verify the exact receipt", asy
     }
   }
 });
+
+test("a lost review reads once, ignores stale contexts and never attributes another tab's action", async () => {
+  for (const [mode, expected, expectedReads] of [
+    ["other-tab", "現在の審査記録は拒否です。", 1],
+    ["other-club", "error", 1], ["pending", "error", 1],
+    ["switch-user", "updated", 1], ["switch-club", "updated", 1], ["demoted", "updated", 1],
+    ["mismatch", "error", 0], ["legacy", "error", 0],
+  ]) {
+    const h = reviewHarness(null);
+    const c = h.context;
+    const state = c.clubPathwayState;
+    const league = c.window.YosoDataService.league;
+    const row = state.pendingRequests[0];
+    Object.assign(row, { review_key: "match", reviewable: true });
+    league.scopedReviews = mode !== "legacy";
+    let writes = 0, reads = 0;
+    league.reviewJoinRequest = async () => {
+      writes++;
+      if (mode === "mismatch") return { ...row, review_key: "wrong", request_status: "approved" };
+      throw Error("offline");
+    };
+    league.reviewRecord = async () => {
+      reads++;
+      if (mode === "switch-user") h.setUser({ id: "other" });
+      if (mode === "switch-club") {
+        state.myClubs.push({ ...h.club, league_id: "club-2" });
+        c.onlineLeagueId = "club-2";
+      }
+      if (mode === "demoted") h.club.membership_role = "member";
+      if (mode.startsWith("switch") || mode === "demoted") state.message = "updated";
+      return { request_id: "r1", league_id: mode === "other-club" ? "club-2" : "club-1",
+        status: mode === "pending" ? "pending" : "rejected" };
+    };
+    await h.review(true);
+    assert.equal(writes, 1);
+    assert.equal(reads, expectedReads, mode);
+    assert.doesNotMatch(state.message, /承認しました|拒否しました/);
+    if (expected === "error") assert.equal(state.messageKind, "error", mode);
+    else assert.equal(state.message, expected, mode);
+  }
+});

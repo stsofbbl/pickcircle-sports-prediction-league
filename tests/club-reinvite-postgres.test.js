@@ -474,7 +474,8 @@ test("mobile review uses scoped SQL without exposing the applicant ID", async t 
   if ((!chrome || !available) && !process.env.GITHUB_ACTIONS) return t.skip("Chrome or PostgreSQL unavailable");
   assert.ok(chrome && available);
   const { browse } = require("./support/club-browser.cjs");
-  for (const [mode, width] of [["active", 320], ["archived", 390], ["lost", 430], ["deleted-late", 320]]) {
+  for (const [mode, width] of [["active", 320], ["archived", 390], ["lost", 430],
+    ["lost-decline", 320], ["lost-both", 390], ["different-id", 430], ["deleted-late", 320], ["ambiguous", 390]]) {
     await t.test(mode, async child => {
       const { sql, restoreCopy } = disposableDatabase(child);
       installLinkedAccounts(sql);
@@ -484,14 +485,17 @@ test("mobile review uses scoped SQL without exposing the applicant ID", async t 
       // A display name must not control admission.
       db(`UPDATE public.profiles SET display_name='退会済み' WHERE id='${member}';`);
       const pendingId = actor(db, member, request);
-      const archived = mode === "archived";
+      const archived = mode === "archived" || mode === "lost-decline";
       if (archived) db(archive);
       const [row] = JSON.parse(actor(db, owner, queue));
       const approve = !archived;
       const user = { id: owner, displayName: "Owner", clubRole: "owner" };
-      const uncertain = mode === "lost" || mode === "deleted-late";
+      const missing = mode.startsWith("lost") || mode === "deleted-late" || mode === "different-id";
+      const uncertain = missing || mode === "ambiguous";
+      const reconciled = mode === "lost" || mode === "lost-decline";
+      let reads = 0;
       let attempts = 0;
-      await browse(chrome, { user, owner: true, scoped: true, archived, approve, uncertain, width, clubName: "Test" }, (name, args) => {
+      await browse(chrome, { user, owner: true, scoped: true, archived, approve, uncertain, reconciled, width, clubName: "Test" }, (name, args) => {
         if (name === "list_my_clubs" || name === "list_my_club_join_requests") {
           return { data: JSON.parse(actor(db, owner, `SELECT coalesce(json_agg(r),'[]') FROM public.${name}() r`)) };
         }
@@ -499,6 +503,15 @@ test("mobile review uses scoped SQL without exposing the applicant ID", async t 
           assert.deepEqual(args, { p_league_id: club });
           const data = JSON.parse(actor(db, owner, queue));
           assert.ok(data.every(item => !("requester_id" in item)));
+          return { data };
+        }
+        if (name === "my_club_review") {
+          assert.equal(++reads, 1);
+          assert.deepEqual(args, { p_league_id: club, p_request_id: pendingId });
+          if (mode === "lost-both") return { error: { message: "internal-detail" } };
+          const value = actor(db, owner, `SELECT public.my_club_review('${club}','${pendingId}')`);
+          const data = value ? JSON.parse(value) : null;
+          if (mode === "different-id") data.request_id = id(84);
           return { data };
         }
         assert.equal(name, "decide_club_request");
@@ -510,14 +523,117 @@ test("mobile review uses scoped SQL without exposing the applicant ID", async t 
         } else {
           const receipt = JSON.parse(actor(db, owner, decide(row, approve)));
           assert.ok(!("requester_id" in receipt));
+          if (mode === "ambiguous") return { data: [receipt, { ...receipt, request_status: "rejected" }] };
           if (!uncertain) return { data: [receipt] };
         }
         return { error: { message: "internal-detail" } };
       });
       assert.equal(attempts, 1);
+      assert.equal(reads, missing ? 1 : 0);
       const expected = mode === "deleted-late" ? "pending" : archived ? "rejected" : "approved";
       assert.equal(db(`SELECT status FROM public.league_join_requests WHERE id='${pendingId}';`), expected);
       assert.equal(actor(db, member, membership), expected === "approved" ? "member" : "");
     });
   }
+});
+
+test("only the deciding admin can read a final record while still authorized", t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  const { sql, restoreCopy } = disposableDatabase(t);
+  installLinkedAccounts(sql);
+  const db = restoreCopy(copyName);
+  db("BEGIN;\n" + apply + "\nCOMMIT;");
+  db(`INSERT INTO public.league_members(league_id,user_id,role) VALUES ('${club}','${visitor}','co_owner');`);
+  const record = (key, league = club) => `SELECT public.my_club_review('${league}','${key}')`;
+  const prior = actor(db, member, request);
+  const [row] = JSON.parse(actor(db, owner, queue));
+  db("BEGIN;" + as(owner, decide(row, true)) + "ROLLBACK;");
+  assert.equal(actor(db, owner, record(prior)), "");
+  actor(db, owner, decide(row, false));
+  const rejected = { request_id: prior, league_id: club, status: "rejected" };
+  assert.deepEqual(JSON.parse(actor(db, owner, record(prior))), rejected);
+  db(`BEGIN; SET LOCAL ROLE anon; ${failingStatement(record(prior), "42501")}; ROLLBACK;`);
+  for (const user of [member, visitor]) assert.equal(actor(db, user, record(prior)), "");
+  assert.equal(actor(db, owner, record(prior, id(81))), "");
+  const next = actor(db, member, accept(actor(db, owner, issue(prior))));
+  const [second] = JSON.parse(actor(db, visitor, queue));
+  actor(db, visitor, decide(second, true));
+  assert.deepEqual(JSON.parse(actor(db, visitor, record(next))), { request_id: next, league_id: club, status: "approved" });
+  assert.equal(actor(db, owner, record(next)), "");
+  assert.deepEqual(JSON.parse(actor(db, owner, record(prior))), rejected);
+  actor(db, owner, remove(visitor));
+  assert.equal(actor(db, visitor, record(next)), "");
+  assert.equal(db("SELECT count(*) FROM reinvite.review_keys;"), "0");
+});
+
+test("legacy and scoped reviews serialize opposing decisions in both orders", async t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  const { sql, restoreCopy, openSession } = disposableDatabase(t);
+  installLinkedAccounts(sql);
+  const db = restoreCopy(copyName);
+  db("BEGIN;\n" + apply + "\nCOMMIT;");
+  for (const [user, scopedFirst] of [[member, true], [visitor, false]]) {
+    const key = actor(db, user, request);
+    const [row] = JSON.parse(actor(db, owner, queue));
+    const scoped = decide(row, true);
+    const legacy = review(key, false);
+    await race(db, openSession, owner, scopedFirst ? scoped : legacy, scopedFirst ? "P0002" : "42501",
+      owner, scopedFirst ? legacy : scoped);
+    assert.equal(actor(db, user, membership), scopedFirst ? "member" : "");
+    assert.equal(actor(db, user, history), key + (scopedFirst ? ":approved" : ":rejected"));
+    assert.equal(actor(db, owner, queue), "[]");
+  }
+});
+
+test("offline restore rejects stale history and retires both old review paths before reopening", t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  const cluster = disposableDatabase(t);
+  installLinkedAccounts(cluster.sql);
+  const source = cluster.createDatabase(copyName);
+  source.restore(cluster.backup());
+  const db = source.sql;
+  db("BEGIN;\n" + apply + "\nCOMMIT;");
+  const prior = actor(db, member, request);
+  const pendingId = actor(db, visitor, request);
+  const before = JSON.parse(actor(db, owner, queue));
+  const closed = before.find(row => row.request_id === prior);
+  const open = before.find(row => row.request_id === pendingId);
+  const oldDump = source.backup();
+  actor(db, owner, decide(closed, false));
+  const obsolete = cluster.createDatabase("queue_obsolete");
+  obsolete.restore(oldDump);
+  const current = cluster.createDatabase("queue_current");
+  current.restore(source.backup());
+
+  // Both copies would accept an old screen. Probe only inside rollback.
+  const probe = (sql, row) => JSON.parse(sql("BEGIN;" + as(owner, decide(row, true)) + "ROLLBACK;")).request_status;
+  assert.equal(probe(obsolete.sql, closed), "approved");
+  assert.equal(probe(current.sql, open), "approved");
+  const snapshot = sql => sql(`SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM public.league_join_requests r;
+    SELECT jsonb_agg(to_jsonb(k) ORDER BY request_id) FROM reinvite.review_keys k;`);
+  const original = snapshot(db);
+  // Synthetic, quiescent databases only. Rotation cannot recover lost decisions.
+  function cutover(copy, end) {
+    if (snapshot(copy) !== original) throw Error("review history or keys differ");
+    copy(`BEGIN;
+      REVOKE EXECUTE ON FUNCTION public.review_club_join_request(uuid,boolean) FROM PUBLIC,anon,authenticated;
+      UPDATE reinvite.review_keys SET review_key=gen_random_uuid();
+      ${end};`);
+  }
+  assert.throws(() => cutover(obsolete.sql, "COMMIT"), /history or keys differ/);
+  cutover(current.sql, "ROLLBACK");
+  assert.equal(snapshot(current.sql), original);
+  assert.equal(current.sql("BEGIN;" + as(owner, review(pendingId, false)) + "ROLLBACK;"), "rejected");
+  cutover(current.sql, "COMMIT");
+  expectFailure(current.sql, owner, review(pendingId, false));
+  expectFailure(current.sql, owner, decide(open, true));
+  expectFailure(current.sql, owner, decide(closed, true));
+  const [fresh] = JSON.parse(actor(current.sql, owner, queue));
+  assert.equal(fresh.request_id, pendingId);
+  assert.notEqual(fresh.review_key, open.review_key);
+  assert.equal(JSON.parse(actor(current.sql, owner, decide(fresh, true))).request_status, "approved");
+  assert.equal(actor(current.sql, visitor, membership), "member");
+  assert.equal(actor(current.sql, member, history), prior + ":rejected");
+  assert.equal(actor(db, visitor, membership), "");
+  assert.equal(snapshot(db), original);
 });

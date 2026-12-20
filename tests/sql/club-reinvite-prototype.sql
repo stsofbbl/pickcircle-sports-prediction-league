@@ -106,9 +106,17 @@ BEGIN
   RETURN QUERY SELECT d.request_id,d.league_id,p_review_key,d.request_status
     FROM public.review_club_join_request(p_request_id,p_approve) d;
 END $$;
-REVOKE ALL ON FUNCTION public.club_review_queue(uuid),public.decide_club_request(uuid,uuid,uuid,boolean)
+-- A record describes the current decision, not which tab sent it.
+CREATE FUNCTION public.my_club_review(p_league_id uuid,p_request_id uuid)
+RETURNS jsonb LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
+  SELECT jsonb_build_object('request_id',r.id,'league_id',r.league_id,'status',r.status)
+    FROM public.league_join_requests r
+    WHERE r.league_id=p_league_id AND r.id=p_request_id AND public.is_league_admin(p_league_id)
+      AND r.reviewed_by=auth.uid() AND r.reviewed_at IS NOT NULL AND r.status IN ('approved','rejected')
+$$;
+REVOKE ALL ON FUNCTION public.my_club_review(uuid,uuid),public.club_review_queue(uuid),public.decide_club_request(uuid,uuid,uuid,boolean)
   FROM PUBLIC,anon,authenticated;
-GRANT EXECUTE ON FUNCTION public.club_review_queue(uuid),public.decide_club_request(uuid,uuid,uuid,boolean)
+GRANT EXECUTE ON FUNCTION public.my_club_review(uuid,uuid),public.club_review_queue(uuid),public.decide_club_request(uuid,uuid,uuid,boolean)
   TO authenticated;
 
 -- Only selectable decisions, scoped to one owned club. Do not return

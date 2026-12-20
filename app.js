@@ -3695,7 +3695,24 @@ async function handleClubPathwayAction(button) {
       if (result?.request_id !== requestId || result.league_id !== club.league_id
           || (scoped ? result.review_key : result.requester_id) !== identity
           || result.request_status !== (approved ? "approved" : "rejected")) {
-        if (scoped) pathway.pendingRequests = pathway.pendingRequests.filter(item => item !== pending);
+        if (scoped) {
+          let record;
+          if (result == null && typeof league.reviewJoinRequest === "function" && activeClubReviews().includes(pending)) {
+            try {
+              record = await league.reviewRecord?.({ leagueId: club.league_id, requestId });
+            } catch {
+              // The read itself may be unavailable. Keep the reload guidance.
+            }
+            if (!actionCurrent() || !activeClubReviews().includes(pending)) return;
+          }
+          pathway.pendingRequests = pathway.pendingRequests.filter(item => item !== pending);
+          if (record?.request_id === requestId && record.league_id === club.league_id
+              && ["approved", "rejected"].includes(record.status)) {
+            pathway.message = record.status === "approved" ? "現在の審査記録は承認です。" : "現在の審査記録は拒否です。";
+            pathway.messageKind = "";
+            return;
+          }
+        }
         throw new Error("審査結果を確認できませんでした。再読み込みして申請状況を確認してください。");
       }
       clubPathwayState.message = approved ? "加入申請を承認しました。" : "加入申請を拒否しました。";
