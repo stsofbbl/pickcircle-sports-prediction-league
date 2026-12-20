@@ -3,7 +3,44 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { holding } = require("./ranking-hold-switch.cjs");
+const withdrawal = "public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb)";
 const signature = "public.ranking_v1_api_checked_save(uuid,text,uuid,jsonb,jsonb)";
+
+function installComparison(sql) {
+  const setup = fs.readFileSync(path.join(__dirname, "../sql/ranking-v1-checked-save.sql"), "utf8");
+  sql("BEGIN;\n" + setup + "\nCOMMIT;");
+  for (const name of [signature, withdrawal]) {
+    assert.equal(sql(`SELECT NOT has_function_privilege('anon','${name}','EXECUTE')
+      AND has_function_privilege('authenticated','${name}','EXECUTE')
+      AND NOT prosecdef FROM pg_proc WHERE oid='${name}'::regprocedure;`), "t");
+  }
+}
+
+function removeComparison(sql) {
+  sql(`BEGIN;
+    DROP TRIGGER ranking_v1_require_comparison ON public.predictions;
+    DROP FUNCTION ranking_v1_private.compare_prediction();
+    DROP FUNCTION ${withdrawal};
+    DROP FUNCTION ${signature};
+    COMMIT;`);
+}
+
+async function compete(copy, leader, follower, disconnect) {
+  let waiting;
+  await holding(copy, leader, async pid => {
+    const peer = copy.open();
+    peer.input.end("SET application_name='competing_pick';" + follower);
+    waiting = Promise.allSettled([peer.done]);
+    for (let n = 0; n < 100; n++) {
+      if (copy.sql(`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE application_name='competing_pick'
+        AND datname=current_database() AND ${pid}=ANY(pg_blocking_pids(pid)));`) === "t") return;
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    assert.fail("second save did not wait for first");
+  }, { disconnect });
+  const [result] = await waiting;
+  return result;
+}
 
 async function verifyCheckedSave(copy, { actor, club, cup, verifyGate, removeGateSql }) {
   const { sql } = copy;
@@ -12,35 +49,42 @@ async function verifyCheckedSave(copy, { actor, club, cup, verifyGate, removeGat
     `SELECT public.ranking_v1_api_snapshot('${club}','${cup}',auth.uid())->'ownPrediction'; COMMIT;`));
   const save = (pick, expected, id = cup) => `SELECT public.ranking_v1_api_checked_save(
     '${club}','${id}',auth.uid(),${value(pick)},${value(expected)})->'prediction'=${value(pick)};`;
-  const deletePrediction = () => assert.equal(sql(actor(2) +
-    `DELETE FROM public.predictions WHERE event_id='${cup}' AND user_id=auth.uid() RETURNING true; COMMIT;`), "t");
+  const withdraw = expected => `SELECT public.ranking_v1_api_checked_withdraw(
+    '${club}','${cup}',auth.uid(),${value(expected)});`;
+  const deletePrediction = expected => assert.equal(sql(actor(2) + withdraw(expected) + "COMMIT;"), "t");
   const original = view();
   const first = { version: 1, candidateIds: ["c", "b", "d", "a"] };
   const second = { version: 1, candidateIds: ["d", "c", "a", "b"] };
-  const setup = fs.readFileSync(path.join(__dirname, "../sql/ranking-v1-checked-save.sql"), "utf8");
-  sql("BEGIN;\n" + setup + "\nCOMMIT;");
-  assert.equal(sql(`SELECT NOT has_function_privilege('anon','${signature}','EXECUTE')
-    AND has_function_privilege('authenticated','${signature}','EXECUTE')
-    AND NOT prosecdef FROM pg_proc WHERE oid='${signature}'::regprocedure;`), "t");
+  installComparison(sql);
+  assert.equal(sql(actor(1) + `UPDATE public.predictions SET payload='{"legacy":false}'
+    WHERE event_id='legacy' AND user_id=auth.uid() RETURNING true; ROLLBACK;`), "t");
+  assert.equal(sql("SELECT total_score=25 FROM public.scores WHERE event_id='legacy';"), "t");
+  assert.equal(sql(actor(2) + save(first, original) +
+    "SELECT nullif(current_setting('yoso.prediction_comparison',true),'') IS NULL; ROLLBACK;"), "t\nt");
   assert.throws(() => sql(actor(3) + save(first, null)), /ranking scope denied/);
   assert.throws(() => sql(actor(2) + save(first, null, "legacy")), /ranking scope denied/);
   assert.throws(() => sql(actor(2) + save(first, null, "finalize-case")), /ranking prediction closed or unauthorized/);
   assert.throws(() => sql(actor(2) + save({ ...first, score: 100 }, original)), /ranking prediction invalid/);
 
+  // A signed-in member with a stale tab must not replace the current order.
+  const oldSave = `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),${value(first)});`;
+  const mine = `WHERE event_id='${cup}' AND user_id=auth.uid()`;
+  const unchecked = [
+    oldSave,
+    `SELECT set_config('yoso.prediction_comparison',jsonb_build_array('UPDATE','${cup}',auth.uid(),
+      ${value(second)},${value(first)})::text,true);
+      UPDATE public.predictions SET payload=${value(first)} ${mine};`,
+    `UPDATE public.predictions SET payload=${value(first)} ${mine};`,
+    `DELETE FROM public.predictions ${mine};`,
+  ];
+  for (const statement of unchecked) {
+    assert.throws(() => sql(actor(2) + statement + "ROLLBACK;"), /ranking prediction comparison required/);
+  }
+  assert.deepEqual(view(), original);
+
   async function race(expected, disconnect) {
-    let waiting;
-    await holding(copy, actor(2) + save(first, expected), async pid => {
-      const peer = copy.open();
-      peer.input.end("SET application_name='competing_pick';" + actor(2) + save(second, expected) + "COMMIT;");
-      waiting = Promise.allSettled([peer.done]);
-      for (let n = 0; n < 100; n++) {
-        if (sql(`SELECT EXISTS (SELECT FROM pg_stat_activity WHERE application_name='competing_pick'
-          AND datname=current_database() AND ${pid}=ANY(pg_blocking_pids(pid)));`) === "t") return;
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
-      assert.fail("second save did not wait for first");
-    }, { disconnect });
-    const [result] = await waiting;
+    const result = await compete(copy, actor(2) + save(first, expected),
+      actor(2) + save(second, expected) + "COMMIT;", disconnect);
     if (disconnect) assert.deepEqual(result, { status: "fulfilled", value: "t" });
     else {
       assert.equal(result.status, "rejected");
@@ -51,21 +95,32 @@ async function verifyCheckedSave(copy, { actor, club, cup, verifyGate, removeGat
 
   sql("SELECT ranking_v1_private.set_hold(true);");
   assert.throws(() => sql(actor(2) + save(first, original)), /ranking writes paused/);
+  assert.throws(() => sql(actor(2) + withdraw(original)), /ranking writes paused/);
   sql("SELECT ranking_v1_private.set_hold(false);");
   assert.deepEqual(view(), original);
   await race(original, false);
   assert.equal(sql(actor(2) + save(original, first) + "COMMIT;"), "t");
   await race(original, true);
-  deletePrediction();
+  assert.throws(() => sql(actor(2) + withdraw(first)), /ranking prediction changed/);
+  assert.throws(() => sql(actor(3) + withdraw(second)), /ranking scope denied/);
+  const concurrentWithdrawal = await compete(copy, actor(2) + save(first, second),
+    actor(2) + withdraw(second) + "COMMIT;", false);
+  assert.equal(concurrentWithdrawal.status, "rejected");
+  assert.match(concurrentWithdrawal.reason.message, /ranking prediction changed/);
+  assert.deepEqual(view(), first);
+  deletePrediction(first);
+  assert.throws(() => sql(actor(2) + `INSERT INTO public.predictions(event_id,user_id,payload)
+    VALUES ('${cup}',auth.uid(),${value(first)});`), /ranking prediction comparison required/);
   assert.throws(() => sql(actor(2) + save(first, second)), /ranking prediction changed/);
   assert.equal(view(), null);
   await race(null, false);
-  deletePrediction();
+  deletePrediction(first);
   await race(null, true);
-  sql(`DROP FUNCTION ${signature};`);
+  removeComparison(sql);
+  assert.ok(sql(actor(2) + oldSave + "ROLLBACK;"));
   sql(removeGateSql);
   verifyGate(sql);
   assert.deepEqual(view(), second);
 }
 
-module.exports = { verifyCheckedSave };
+module.exports = { compete, verifyCheckedSave, installComparison, removeComparison };

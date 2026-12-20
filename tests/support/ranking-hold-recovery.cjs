@@ -1,7 +1,8 @@
 // Synthetic data only. Only the new cluster accepts a post-backup change.
 const assert = require("node:assert/strict");
-const { verifyCheckedSave } = require("./ranking-checked-save.cjs");
+const { verifyCheckedSave, installComparison, removeComparison } = require("./ranking-checked-save.cjs");
 const { verifyDeadline } = require("./ranking-deadline.cjs");
+const { verifyCheckedCapacity } = require("./ranking-checked-capacity.cjs");
 const { holding } = require("./ranking-hold-switch.cjs");
 
 // Only the second member’s pick for this open event may change.
@@ -105,18 +106,30 @@ async function verifyRecovery(t, source, { actor, script, club, cup, restoreWith
       assert.equal(paused(sql), stop);
     });
   }
-  await t.test("deadline overlap excludes late requests and detects a stale backup", async (child) => {
-    const isolated = restoreWithRoles(child, source);
-    await verifyDeadline(isolated, {
-      actor, club, cup, history, restore: archive => restoreWithRoles(child, isolated, archive),
-      remove, verifyGate,
-    });
-  });
-  await t.test("writer disconnect across deadline preserves only eligible first picks and prior edits", async child => {
-    const isolated = restoreWithRoles(child, source);
-    await verifyDeadline(isolated, { actor, club, cup, disconnect: true });
+  await t.test("checked saves contend for the final slot and score exactly 200 entries", async child => {
+    await verifyCheckedCapacity(restoreWithRoles(child, source), { actor, club, cup });
     assert.equal(history(sql), before);
   });
+  for (const checked of [false, true]) {
+    const mode = checked ? "compared" : "original";
+    await t.test(`${mode} deadline overlap excludes late requests and detects a stale backup`, async child => {
+      const isolated = restoreWithRoles(child, source);
+      if (checked) installComparison(isolated.sql);
+      await verifyDeadline(isolated, {
+        actor, club, cup, checked, history, restore: archive => restoreWithRoles(child, isolated, archive),
+        remove, verifyGate: run => {
+          if (checked) removeComparison(run);
+          verifyGate(run);
+        },
+      });
+    });
+    await t.test(`${mode} writer disconnect across deadline preserves eligible first picks and prior edits`, async child => {
+      const isolated = restoreWithRoles(child, source);
+      if (checked) installComparison(isolated.sql);
+      await verifyDeadline(isolated, { actor, club, cup, checked, disconnect: true });
+      assert.equal(history(sql), before);
+    });
+  }
   sql(remove);
   verifyGate(sql);
   assert.equal(history(sql), before);

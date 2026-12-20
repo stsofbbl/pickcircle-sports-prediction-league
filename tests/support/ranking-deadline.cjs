@@ -21,7 +21,10 @@ async function waitForQueue(sql) {
   assert.fail("eight competing saves never reached their lock waits");
 }
 
-function tournamentApi(actor, club) {
+function tournamentApi(actor, club, checked = false) {
+  const saveArgs = (order, expected) => checked
+    ? ["checked_save", payload(order) + (expected ? payload(expected) : ",NULL")]
+    : ["save", payload(order)];
   const rpc = (id, action, extra = "") =>
     `public.ranking_v1_api_${action}('${club}','${id}',auth.uid()${extra})`;
   const request = (user, id, ...args) => actor(user) + `SELECT ${rpc(id, ...args)}; COMMIT;`;
@@ -35,7 +38,7 @@ function tournamentApi(actor, club) {
     assert.equal(confirm().recovered, true);
     return snapshot(run, id);
   }
-  return { rpc, request, snapshot, toggle, finalizeTwice };
+  return { rpc, request, snapshot, toggle, finalizeTwice, checked, saveArgs };
 }
 
 function verifyFinalization(copy, api) {
@@ -43,7 +46,7 @@ function verifyFinalization(copy, api) {
   assert.throws(() => copy(request(1, fresh, "close")), /ranking writes paused/);
   copy(toggle(false));
   for (const id of events) {
-    assert.throws(() => copy(request(2, id, "save", payload(late))), /ranking prediction closed or unauthorized/);
+    assert.throws(() => copy(request(2, id, ...api.saveArgs(late, accepted))), /ranking prediction closed or unauthorized/);
     const view = JSON.parse(copy(request(2, id, "snapshot")));
     assert.equal(view.canSubmit, false);
     assert.deepEqual(view.ownPrediction, accepted);
@@ -60,14 +63,15 @@ function verifyFinalization(copy, api) {
 const attempts = ["acbd", "dcba", "badc", "cadb"].flatMap(order =>
   events.map(id => ({ id, pick: { version: 1, candidateIds: [...order] } })));
 
-function verifyDisconnected(sql, actor, { request, finalizeTwice }, deadline, results) {
+function verifyDisconnected(sql, actor, { request, finalizeTwice, checked, saveArgs }, deadline, results) {
   for (const id of events) {
     const batch = results.filter(reply => reply.id === id);
     assert.equal(batch.length, 4);
     const saved = batch.filter(reply => reply.status === "fulfilled");
     assert.equal(saved.length, id === fresh ? 1 : 0);
     for (const reply of batch) {
-      if (reply.status === "rejected") assert.match(reply.reason.message, /ranking prediction closed or unauthorized/);
+      if (reply.status === "rejected") assert.match(reply.reason.message,
+        checked && id === fresh ? /ranking prediction changed/ : /ranking prediction closed or unauthorized/);
     }
     // A queued insert can have its own pre-deadline timestamp. An edit must
     // recheck eligibility once it obtains the existing row.
@@ -79,35 +83,36 @@ function verifyDisconnected(sql, actor, { request, finalizeTwice }, deadline, re
     assert.equal(sql(actor(2) + `SELECT submitted_at < '${deadline}'::timestamptz
       AND updated_at < '${deadline}'::timestamptz FROM public.predictions
       WHERE event_id='${id}' AND user_id=auth.uid(); COMMIT;`), "t");
-    assert.throws(() => sql(request(2, id, "save", payload(accepted))), /ranking prediction closed or unauthorized/);
+    assert.throws(() => sql(request(2, id, ...saveArgs(accepted, expected))), /ranking prediction closed or unauthorized/);
     const result = finalizeTwice(sql, id, late);
     assert.equal(result.ranking.length, view.publishedPredictions.length);
     assert.deepEqual(result.publishedPredictions, view.publishedPredictions);
   }
 }
 
-async function verifyDeadline(source, { actor, club, cup, history, restore, remove, verifyGate, disconnect = false }) {
+async function verifyDeadline(source, { actor, club, cup, history, restore, remove, verifyGate, disconnect = false, checked = false }) {
   const { sql } = source;
-  const api = tournamentApi(actor, club);
-  const { rpc, request, snapshot, toggle } = api;
+  const api = tournamentApi(actor, club, checked);
+  const { rpc, request, snapshot, toggle, saveArgs } = api;
+  const queuedSave = (id, order) => saveArgs(order, id === fresh ? null : previous);
   const deadline = sql("SELECT clock_timestamp()+interval '12 seconds';");
   for (const id of events) {
     const draft = JSON.parse(sql(request(1, id, "create_draft",
       `, 'Deadline Cup','soccer','${deadline}',(SELECT rules FROM public.events WHERE id='${cup}')`)));
     sql(request(1, id, "open", `,'${draft.revision}'`));
   }
-  sql(request(2, edited, "save", payload(previous)));
-  sql(request(1, edited, "save", payload(previous)));
+  sql(request(2, edited, ...saveArgs(previous, null)));
+  sql(request(1, edited, ...saveArgs(previous, null)));
   const initial = disconnect ? null : history(sql);
   const first = actor(2) + "SELECT " + events.map(id =>
-    `(${rpc(id, "save", payload(accepted))}->'prediction'='${JSON.stringify(accepted)}'::jsonb)`).join(" AND ") + ";";
+    `(${rpc(id, ...queuedSave(id, accepted))}->'prediction'='${JSON.stringify(accepted)}'::jsonb)`).join(" AND ") + ";";
   let earlyArchive, pending;
   await holding(source, first, async () => {
     // pg_dump succeeds while the writer is open, but cannot see its picks.
     if (!disconnect) earlyArchive = source.backup();
     pending = Promise.all(attempts.map(({ id, pick }) => {
       const peer = source.open();
-      peer.input.end("SET application_name='deadline_queue';" + request(2, id, "save", payload(pick)));
+      peer.input.end("SET application_name='deadline_queue';" + request(2, id, ...queuedSave(id, pick)));
       return peer.done.then(
         value => ({ id, pick, status: "fulfilled", value }),
         reason => ({ id, pick, status: "rejected", reason })
@@ -133,7 +138,7 @@ async function verifyDeadline(source, { actor, club, cup, history, restore, remo
   if (disconnect) return verifyDisconnected(sql, actor, api, deadline, results);
   for (const result of results) {
     assert.equal(result.status, "rejected");
-    assert.match(result.reason.message, /ranking prediction closed or unauthorized/);
+    assert.match(result.reason.message, checked ? /ranking prediction changed/ : /ranking prediction closed or unauthorized/);
   }
 
   sql(toggle(true));
@@ -156,4 +161,4 @@ async function verifyDeadline(source, { actor, club, cup, history, restore, remo
   assert.equal(history(sql), latest);
 }
 
-module.exports = { verifyDeadline };
+module.exports = { verifyDeadline, tournamentApi };

@@ -188,6 +188,25 @@ async function main(){
   assert.equal(raw.error?.code,"42501");
   const wrongActor=await member.client.rpc("ranking_v1_api_checked_save",{p_league_id:club,p_event_id:event,p_actor_id:owner.uid,p_prediction:first,p_expected:second});
   assert.equal(wrongActor.error?.code,"42501");
+  const target={p_league_id:club,p_event_id:event,p_actor_id:member.uid};
+  for(const attempt of [
+    ()=>member.client.rpc("ranking_v1_api_save",{...target,p_prediction:first}),
+    ()=>member.client.from("predictions").update({payload:first}).eq("event_id",event).eq("user_id",member.uid),
+    ()=>member.client.from("predictions").delete().eq("event_id",event).eq("user_id",member.uid)
+  ]){
+    const response=await attempt();
+    assert.equal(response.status,409);
+    assert.equal(response.error?.message,"ranking prediction comparison required");
+  }
+  const withdraw=p_expected=>member.client.rpc("ranking_v1_api_checked_withdraw",{...target,p_expected});
+  assert.equal((await withdraw(first)).error?.message,"ranking prediction changed");
+  assert.deepEqual(plain((await m.api.snapshot()).ownPrediction),second);
+  assert.equal(ok(await withdraw(second)),true);
+  assert.equal((await m.api.snapshot()).ownPrediction,null);
+  const insert=await member.client.from("predictions").insert({event_id:event,user_id:member.uid,payload:first});
+  assert.equal(insert.error?.message,"ranking prediction comparison required");
+  await m.api.save(second,config);
+  console.log("PASS: old save and unchecked insert/update/delete refused, stale withdrawal refused, current withdrawal and resubmit succeeded");
   const refreshed=ok(await member.client.auth.refreshSession());
   assert.equal(refreshed.user.id,member.uid);
   // Another SDK instance reconstructs the persisted real session.
@@ -248,7 +267,7 @@ async function main(){
   ok(await resumed.auth.signOut());
   await assert.rejects(m2.api.snapshot());
   const rpcNames=new Set(wire.filter(w=>w.path.startsWith("/rest/v1/rpc/ranking_v1_api_")).map(w=>w.path.split("/").at(-1)));
-  assert.equal(rpcNames.size,15);
-  console.log("PASS: real GoTrue login + SDK + PostgREST, 15 RPCs including write status and accepting catalog, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
+  assert.equal(rpcNames.size,16);
+  console.log("PASS: real GoTrue login + SDK + PostgREST, 16 RPCs including write status and accepting catalog, two participants, deadline, ranking, retry, revoked membership; "+wire.length+" local HTTP requests");
 }
 main().catch(e=>{console.error(e);process.exitCode=1;});
