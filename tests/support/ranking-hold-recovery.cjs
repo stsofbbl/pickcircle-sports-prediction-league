@@ -83,10 +83,10 @@ async function verifyRecovery(t, source, { createDatabase, actor, script, club, 
     await verifyQueuedSnapshot(isolated, { actor, club, cup, original, changed });
     assert.equal(history(sql), before);
   });
-  await t.test("rejoin needs consent and approval before editing the retained prediction", child => {
+  await t.test("rejoin needs consent and approval before editing the retained prediction", async child => {
     const isolated = restoreWithRoles(child, source);
     installComparison(isolated.sql);
-    verifyRejoin(isolated, createDatabase, { actor, club, cup, original, changed });
+    await verifyRejoin(isolated, createDatabase, { actor, club, cup, original, changed });
     assert.equal(history(sql), before);
   });
   await t.test("two devices cannot overwrite a concurrent prediction or recreate a removed one", async child => {

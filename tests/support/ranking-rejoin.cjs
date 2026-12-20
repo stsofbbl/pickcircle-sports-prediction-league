@@ -1,6 +1,7 @@
 // Combine the two guarded prototypes only on disposable fixture databases.
 const assert = require("node:assert/strict");
 const { read } = require("./club-fixture.cjs");
+const { compete } = require("./ranking-checked-save.cjs");
 const { memberView } = require("./ranking-member-view.cjs");
 
 function installJoin(sql) {
@@ -24,7 +25,7 @@ function installJoin(sql) {
     COMMIT;`);
 }
 
-function verifyRejoin(source, createDatabase, { actor, club, cup, original, changed }) {
+async function verifyRejoin(source, createDatabase, { actor, club, cup, original, changed }) {
   installJoin(source.sql);
   const member = "00000000-0000-0000-0000-000000000002";
   const request = `SELECT request_id FROM public.request_club_join('${club}');`;
@@ -66,18 +67,57 @@ function verifyRejoin(source, createDatabase, { actor, club, cup, original, chan
   copy.restore(source.backup());
   copy.sql("BEGIN; CREATE TEMP TABLE club_reinvite_fixture() ON COMMIT DROP;\n" +
     read("tests/sql/club-reinvite-prototype.sql") + "\nCOMMIT;");
-  const invitation = run(copy, 1, `SELECT reinvite.offer('${prior}');`);
+  // Replay each stage after Auth deletion, rolling back for the next stage.
+  const erase = `DELETE FROM auth.users WHERE id='${member}';`;
+  const archived = (user, statement) => copy.sql(actor(user, erase) + statement + "ROLLBACK;");
+  const panel = `SELECT count(*) FROM reinvite.owner_panel('${club}');`;
+  const offer = `SELECT reinvite.offer('${prior}');`;
+  assert.equal(run(copy, 1, panel), "1");
+  assert.equal(archived(1, panel), "0");
+  assert.throws(() => archived(1, offer), /unavailable/);
+  const invitation = run(copy, 1, offer);
   const accept = `SELECT reinvite.accept('${invitation}');`;
+  assert.equal(archived(1, panel), "0");
+  assert.equal(archived(2, "SELECT count(*) FROM reinvite.inbox();"), "0");
+  assert.throws(() => archived(2, accept), /unavailable/);
+  assert.throws(() => archived(2, `SELECT reinvite.cancel('${invitation}');`), /unavailable/);
   assert.throws(() => run(copy, 3, accept), /unavailable/);
   assert.throws(() => snapshot(copy), /ranking scope denied/);
   const next = run(copy, 2, accept);
   assert.throws(() => run(copy, 2, accept), /unavailable/);
+  assert.equal(archived(2, "SELECT count(*) FROM reinvite.recipient_panel();"), "0");
+  assert.equal(archived(2, `SELECT reinvite.receipt('${invitation}');`), "");
+  assert.throws(() => archived(1, `SELECT request_status FROM public.review_club_join_request('${next}',true);`), /unavailable/);
   const fresh = approve(copy, next, previous);
   assert.equal(run(copy, 2, save(fresh, changed)), "t");
   assert.deepEqual(snapshot(copy).ownPrediction, changed);
   assert.equal(slot(copy), retained);
   assert.equal(copy.sql(`SELECT count(*) FROM public.league_join_requests
     WHERE requester_id='${member}' AND league_id='${club}' AND status='approved';`), "2");
+  // Queue approval behind a real profile archive. A disconnected deletion
+  // permits approval (probe rolled back). A committed deletion must prevent it.
+  run(copy, 1, remove);
+  const last = run(copy, 1, `SELECT reinvite.offer('${next}');`);
+  const pending = run(copy, 2, `SELECT reinvite.accept('${last}');`);
+  const deletion = "BEGIN;" + erase + "SELECT true;";
+  const review = actor(1) + `SELECT request_status FROM public.review_club_join_request('${pending}',true);`;
+  assert.deepEqual(await compete(copy, deletion, review + "ROLLBACK;", true),
+    { status: "fulfilled", value: "approved" });
+  const history = () => copy.sql(`SELECT to_jsonb(p) FROM public.predictions p WHERE user_id='${member}' ORDER BY event_id;
+    SELECT to_jsonb(s) FROM public.scores s ORDER BY to_jsonb(s)::text;
+    SELECT to_jsonb(r) FROM ranking_v1_private.pick_revisions r WHERE user_id='${member}' ORDER BY event_id;`);
+  const before = history();
+  const blocked = await compete(copy, deletion, review + "COMMIT;", false);
+  assert.equal(blocked.status, "rejected");
+  assert.match(blocked.reason.message, /unavailable/);
+  assert.equal(copy.sql(`SELECT deleted_at IS NOT NULL AND auth_user_id IS NULL FROM public.profiles WHERE id='${member}';`), "t");
+  assert.equal(copy.sql(`SELECT status FROM public.league_join_requests WHERE id='${pending}';`), "pending");
+  assert.equal(copy.sql(`SELECT membership_status FROM public.league_members WHERE user_id='${member}' AND league_id='${club}';`), "removed");
+  assert.equal(copy.sql(actor(1) + `SELECT request_status FROM public.review_club_join_request('${pending}',false);
+    ROLLBACK;`), "rejected");
+  assert.equal(history(), before);
+  assert.equal(run(copy, 1, panel), "0");
+  assert.throws(() => snapshot(copy), /ranking scope denied/);
   assert.throws(() => snapshot(source), /ranking scope denied/);
 }
 

@@ -10,6 +10,12 @@ const owner = id(1), member = id(2), visitor = id(3), club = id(10);
 const prototype = read("tests/sql/club-reinvite-prototype.sql");
 const apply = "CREATE TEMP TABLE club_reinvite_fixture() ON COMMIT DROP;\n" + prototype;
 
+function installLinkedAccounts(sql) {
+  installClubFixture(sql);
+  sql(`INSERT INTO auth.users(id) SELECT id FROM public.profiles;
+    UPDATE public.profiles SET auth_user_id=id;`);
+}
+
 function as(user, statement) {
   return `SET LOCAL ROLE authenticated; SET LOCAL request.jwt.claim.sub='${user}';
     ${statement}; RESET ROLE;`;
@@ -101,7 +107,7 @@ async function race(db, openSession, user, statement, loserCode, secondUser = us
 test("club re-invitation on a disposable copy only", async (t) => {
   if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL server binaries unavailable");
   const { sql, restoreCopy, openSession } = disposableDatabase(t);
-  installClubFixture(sql);
+  installLinkedAccounts(sql);
   assert.throws(() => sql("BEGIN;\n" + apply + "\nROLLBACK;"), /fixture database required/);
   const db = restoreCopy(copyName);
   assert.throws(() => db(prototype), /fixture database required/);
@@ -126,6 +132,8 @@ test("club re-invitation on a disposable copy only", async (t) => {
   await t.test("only the owner can offer, only the recipient sees it, either can cancel", async () => {
     db(`BEGIN; SET LOCAL ROLE anon; ${failingStatement(inbox, "42501")}; ROLLBACK;`);
     expectFailure(db, member, "SELECT 1 FROM reinvite.offers");
+    expectFailure(db, member, "SELECT 1 FROM reinvite.recipients");
+    expectFailure(db, owner, "SELECT 1 FROM reinvite.recipients");
     expectFailure(db, member, issue(prior));
     expectFailure(db, visitor, issue(prior));
     assert.equal(actor(db, visitor, candidates), "");
@@ -249,7 +257,7 @@ test("mobile re-invitations use selected history, explicit consent and a separat
 
 function twoClubFixture(t) {
   const { sql, restoreCopy } = disposableDatabase(t);
-  installClubFixture(sql);
+  installLinkedAccounts(sql);
   const db = restoreCopy(copyName);
   const other = id(11);
   db(`BEGIN;
@@ -298,7 +306,7 @@ async function resumeFlow(t, chrome) {
 
 async function mobileFlow(t, chrome, loseReceipt) {
   const { sql, restoreCopy } = disposableDatabase(t);
-  installClubFixture(sql);
+  installLinkedAccounts(sql);
   const db = restoreCopy(copyName);
   db("BEGIN;\n" + apply + "\nCOMMIT;");
   const rows = (user, call) => JSON.parse(actor(db, user, `SELECT coalesce(json_agg(r),'[]') FROM reinvite.${call} r`));

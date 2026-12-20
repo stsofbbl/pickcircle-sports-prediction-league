@@ -31,13 +31,29 @@ CREATE UNIQUE INDEX one_live_offer ON reinvite.offers(prior_id) WHERE closed_at 
 ALTER TABLE reinvite.offers ENABLE ROW LEVEL SECURITY;
 REVOKE ALL ON reinvite.offers FROM PUBLIC, anon, authenticated;
 
+-- A retained profile is not proof of a live account. Serialize admission
+-- with profile archival, including a review queued before Auth deletion.
+CREATE VIEW reinvite.recipients AS
+  SELECT id,display_name FROM public.profiles WHERE deleted_at IS NULL AND auth_user_id=id;
+REVOKE ALL ON reinvite.recipients FROM PUBLIC, anon, authenticated;
+
+CREATE FUNCTION reinvite.require_recipient()
+RETURNS trigger LANGUAGE plpgsql SET search_path='' AS $$
+BEGIN
+  PERFORM 1 FROM reinvite.recipients WHERE id=NEW.requester_id FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'unavailable' USING ERRCODE='42501'; END IF;
+  RETURN NEW;
+END $$;
+CREATE TRIGGER require_recipient BEFORE INSERT OR UPDATE OF status ON public.league_join_requests
+  FOR EACH ROW WHEN (NEW.status IN ('pending','approved')) EXECUTE FUNCTION reinvite.require_recipient();
+
 -- Only selectable decisions, scoped to one owned club. Do not return
 -- account IDs, contact details or a reason for an omitted candidate.
 CREATE FUNCTION reinvite.candidates(club uuid)
 RETURNS TABLE(prior uuid, display_name text, reviewed_at timestamptz)
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
   SELECT r.id,p.display_name,r.reviewed_at
-  FROM public.league_join_requests r JOIN public.profiles p ON p.id=r.requester_id
+  FROM public.league_join_requests r JOIN reinvite.recipients p ON p.id=r.requester_id
   WHERE r.league_id=club AND public.is_league_owner(club)
     AND r.status IN ('approved','rejected') AND r.reviewed_at IS NOT NULL
     AND NOT EXISTS (SELECT FROM public.league_join_requests q WHERE q.previous_id=r.id)
@@ -66,6 +82,8 @@ BEGIN
                AND membership_status='active') THEN
     RAISE EXCEPTION 'not eligible' USING ERRCODE='42501';
   END IF;
+  PERFORM 1 FROM reinvite.recipients WHERE id=r.requester_id FOR SHARE;
+  IF NOT FOUND THEN RAISE EXCEPTION 'unavailable' USING ERRCODE='42501'; END IF;
   UPDATE reinvite.offers SET closed_at=clock_timestamp() WHERE prior_id=prior AND closed_at IS NULL
     AND (expires_at<=clock_timestamp() OR issuer<>auth.uid());
   SELECT id INTO key FROM reinvite.offers WHERE prior_id=prior AND closed_at IS NULL;
@@ -79,6 +97,7 @@ CREATE FUNCTION reinvite.inbox() RETURNS TABLE(invitation uuid, club_name text, 
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
   SELECT o.id,l.name,o.expires_at FROM reinvite.offers o
   JOIN public.league_join_requests r ON r.id=o.prior_id
+  JOIN reinvite.recipients p ON p.id=r.requester_id
   JOIN public.leagues l ON l.id=r.league_id
   JOIN public.league_members m ON m.league_id=l.id AND m.user_id=o.issuer
   WHERE r.requester_id=auth.uid() AND m.role='owner' AND m.membership_status='active'
@@ -97,6 +116,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
   SELECT NULL::uuid,l.name,r.status,
     CASE WHEN r.status='pending' THEN r.requested_at ELSE r.reviewed_at END
   FROM public.league_join_requests r JOIN public.leagues l ON l.id=r.league_id
+  JOIN reinvite.recipients p ON p.id=r.requester_id
   WHERE r.requester_id=auth.uid() AND r.previous_id IS NOT NULL
     AND NOT EXISTS (SELECT FROM public.league_join_requests q WHERE q.previous_id=r.id)
     AND NOT EXISTS (SELECT FROM reinvite.offers o WHERE o.prior_id=r.id)
@@ -114,7 +134,7 @@ LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
   UNION ALL
   SELECT r.id,p.display_name,r.reviewed_at,o.id,o.expires_at
   FROM reinvite.offers o JOIN public.league_join_requests r ON r.id=o.prior_id
-  JOIN public.profiles p ON p.id=r.requester_id
+  JOIN reinvite.recipients p ON p.id=r.requester_id
   WHERE r.league_id=club AND public.is_league_owner(club) AND o.issuer=auth.uid()
     AND o.closed_at IS NULL AND o.expires_at>statement_timestamp()
   ORDER BY expires_at NULLS LAST, reviewed_at DESC, prior
@@ -124,6 +144,7 @@ $$;
 CREATE FUNCTION reinvite.receipt(invitation uuid) RETURNS text
 LANGUAGE sql STABLE SECURITY DEFINER SET search_path='' AS $$
   SELECT o.decision FROM reinvite.offers o JOIN public.league_join_requests r ON r.id=o.prior_id
+  JOIN reinvite.recipients p ON p.id=r.requester_id
   WHERE o.id=invitation AND (
     (o.decision='withdraw' AND o.issuer=auth.uid() AND public.is_league_owner(r.league_id))
     OR (o.decision IN ('cancel','accept') AND r.requester_id=auth.uid()))
@@ -135,9 +156,10 @@ DECLARE decision_time timestamptz;
 BEGIN
   -- Serialize declines with offer and accept on the same decision first.
   PERFORM 1 FROM public.league_join_requests r JOIN reinvite.offers o ON o.prior_id=r.id
+    JOIN reinvite.recipients p ON p.id=r.requester_id
     WHERE o.id=invitation AND ((NOT withdraw AND r.requester_id=auth.uid())
       OR (withdraw AND o.issuer=auth.uid() AND public.is_league_owner(r.league_id)))
-    FOR UPDATE OF r;
+    FOR UPDATE OF r FOR SHARE OF p;
   IF NOT FOUND THEN RAISE EXCEPTION 'unavailable' USING ERRCODE='42501'; END IF;
   -- A decline or withdrawal must also stop a stale retry from reissuing.
   decision_time := clock_timestamp();
