@@ -165,6 +165,12 @@ window.fixture={
   check(ids.every((id,i)=>root.querySelector('[data-pick="own-'+i+'"]').value===id),"wrong order after reload");
   return true;
  },
+ unchangedSave(){
+  const save=button("save");
+  check(save&&save.disabled,"unchanged order enabled");
+  save.closest("form").dispatchEvent(new Event("submit",{cancelable:true}));
+  return true;
+ },
  async save(ids){fill("own",ids);await action("save",()=>root.textContent.includes("保存応答・再取得"));return true;},
  async refresh(text){await action("refresh",()=>root.textContent.includes(text)&&!!button("refresh")&&!button("refresh").disabled);return root.textContent;},
  async finalize(ids){await action("close",()=>!!button("review-result"));fill("result",ids);await action("review-result",()=>!!button("finalize"));await action("finalize",()=>root.textContent.includes("ランキング"));return root.textContent;},
@@ -331,9 +337,14 @@ async function browser(){
   assert.equal(hideSaveResponse,false);
   await m.call("verifyOrder","送信した予想と一致しています",other);
   assert.equal(saveCalls,beforeLoss+1);
+  await second.call("verifyOrder","取得時の提出内容と同じです",other);
   hideSaveResponse=true;
   await m.call("uncertainSave",ids);
   assert.equal(hideSaveResponse,false);
+  await second.call("unchangedSave");
+  await second.call("verifyOrder","取得時の提出内容と同じです",ids);
+  assert.equal(saveCalls,beforeLoss+2,"unchanged stale form submitted");
+  console.log("PASS: stale unedited form did not replace the other profile's newer submission");
   await second.call("save",other);
   await m.call("verifyOrder","送信した予想と異なります",other);
   assert.equal(saveCalls,beforeLoss+3);

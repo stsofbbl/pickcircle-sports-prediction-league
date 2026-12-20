@@ -22,6 +22,11 @@ function asUser(sql, user, statement) {
     COMMIT;`);
 }
 
+function savePick(sql, user, pick) {
+  const saved = asUser(sql, user, `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),'${JSON.stringify(pick)}');`);
+  assert.deepEqual(JSON.parse(saved).prediction, pick);
+}
+
 function submitPicks(sql, inputs) {
   sql(`BEGIN;
     ${inputs}
@@ -35,10 +40,7 @@ function submitPicks(sql, inputs) {
       PERFORM public.ranking_v1_api_open('${club}','${cup}',auth.uid(),draft->>'revision');
     END $case$;
     COMMIT;`);
-  for (const [i, pick] of picks.entries()) {
-    const saved = asUser(sql, i + 1, `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),'${JSON.stringify(pick)}');`);
-    assert.deepEqual(JSON.parse(saved).prediction, pick);
-  }
+  for (const [i, pick] of picks.entries()) savePick(sql, i + 1, pick);
 }
 
 // Use the fixture's closed event so the open cup still tests pre-deadline privacy.
@@ -47,10 +49,10 @@ function finalize(sql, revision, result = picks[0]) {
     '${club}','finalize-case',auth.uid(),'${revision}','${JSON.stringify(result)}');`));
 }
 
-function verifyVisibility(sql) {
+function verifyVisibility(sql, expected = picks) {
   const snapshot = (user, event) => JSON.parse(asUser(sql, user,
     `SELECT public.ranking_v1_api_snapshot('${club}','${event}',auth.uid());`));
-  for (const [i, pick] of picks.entries()) {
+  for (const [i, pick] of expected.entries()) {
     const open = snapshot(i + 1, cup);
     assert.equal(open.predictionsPublic, false);
     assert.deepEqual(open.ownPrediction, pick);
@@ -70,8 +72,8 @@ function verifyVisibility(sql) {
     AND NOT EXISTS (SELECT FROM public.results WHERE event_id='finalize-case');`), "t");
 }
 
-function restoreWithRoles(t, source, archive = source.backup()) {
-  const cluster = disposableDatabase(t);
+function restoreWithRoles(t, source, archive = source.backup(), options) {
+  const cluster = disposableDatabase(t, options);
   const target = source.name ? cluster.createDatabase(source.name) : cluster;
   assert.notEqual(target.sql("SHOW data_directory;"), source.sql("SHOW data_directory;"));
   // pg_dump does not include cluster roles. A failed restore must leave no partial schema.
@@ -116,6 +118,55 @@ function verifyPageAccess(sql) {
   assert.throws(() => accepting(3, true), /ranking scope denied/);
 }
 
+// Keep the reference fixture available for independent role/catalog comparisons.
+// All saves, the simulated outage and each restore run on a separate test cluster.
+function verifyRecoveryPoints(t, reference, { revision, digest, verifyGate }) {
+  const { sql, wal } = restoreWithRoles(t, reference, reference.backup(), { archiveWal: true });
+  const original = digest(sql);
+  wal.backup();
+  const first = { version: 1, candidateIds: ["d", "c", "a", "b"] };
+  const second = { version: 1, candidateIds: ["c", "d", "b", "a"] };
+  savePick(sql, 2, first);
+  assert.equal(finalize(sql, revision).recovered, false);
+  const confirmed = digest(sql);
+  const confirmedSegment = wal.mark("confirmed");
+  savePick(sql, 2, second);
+  const updated = digest(sql);
+  assert.notDeepEqual(updated, confirmed);
+  assert.notEqual(wal.mark("updated"), confirmedSegment);
+
+  // A committed edit is not protected just because earlier WAL was archived.
+  savePick(sql, 2, picks[1]);
+  const tail = digest(sql);
+  assert.notDeepEqual(tail, updated);
+  wal.interruptBeforeArchive();
+  wal.restore({ useArchive: false }, run => {
+    assert.deepEqual(digest(run), original);
+    assert.notDeepEqual(digest(run), confirmed);
+  });
+  // Also replay to the end without specifying a target. A named point
+  // alone would exclude the last edit even if its WAL had been archived.
+  for (const [options, pick, expected] of [
+    [{ until: "confirmed" }, first, confirmed],
+    [{ until: "updated" }, second, updated],
+    [{}, second, updated],
+  ]) {
+    wal.restore(options, run => {
+      assert.deepEqual(digest(run), expected);
+      assert.notDeepEqual(digest(run), tail);
+      verifyIdentity(reference.sql, run);
+      verifyGate(run);
+      verifyVisibility(run, [picks[0], pick]);
+      const retry = finalize(run, revision);
+      assert.equal(retry.recovered, true);
+      assert.equal(retry.scoreCount, 2);
+      assert.deepEqual(digest(run), expected);
+    });
+  }
+  wal.verifyGap(confirmedSegment, "updated");
+  assert.deepEqual(digest(reference.sql), original);
+}
+
 async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate }) {
   const { sql } = source;
   verifyGate(sql);
@@ -123,14 +174,18 @@ async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate 
   submitPicks(sql, inputs);
   const revision = asUser(sql, 1, `SELECT public.ranking_v1_api_review('${club}','finalize-case',auth.uid())->>'revision';`);
   assert.match(revision, /^[a-f0-9]{32}$/);
+  const digest = (run) => [dataDigest(run), run(`
+    SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text) FROM public.matches t;
+    SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text) FROM ranking_v1_private.finalize_receipts t;
+    SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text) FROM ranking_v1_private.prediction_players t;`)];
+  await t.test("physical backup and WAL recover exact ranking points and fail on an archive gap", child => {
+    verifyRecoveryPoints(child, source, { revision, digest, verifyGate });
+  });
   await t.test("pause and resume ranking writes on a disposable copy", async (t) => {
     await verifyHold(t, source, { club, cup, picks, revision, dataDigest, verifyGate, finalize, restoreWithRoles });
   });
   assert.equal(finalize(sql, revision).recovered, false);
   verifyVisibility(sql);
-  const digest = (run) => [dataDigest(run), run(`
-    SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text) FROM ranking_v1_private.finalize_receipts t;
-    SELECT md5(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t))::text) FROM ranking_v1_private.prediction_players t;`)];
   const before = digest(sql);
   const restored = restoreWithRoles(t, source).sql;
   assert.deepEqual(digest(restored), before);
@@ -147,8 +202,7 @@ async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate 
       restore: () => restoreWithRoles(t, source).sql, verifyGate, digest, verifyAccess: verifyPageAccess,
       changePrediction(copy) {
         const changed = { version: 1, candidateIds: ["d", "c", "b", "a"] };
-        const saved = asUser(copy, 2, `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),'${JSON.stringify(changed)}');`);
-        assert.deepEqual(JSON.parse(saved).prediction, changed);
+        savePick(copy, 2, changed);
         const view = asUser(copy, 2, `SELECT public.ranking_v1_api_read('${club}',auth.uid(),'snapshot','${cup}',NULL,false);`);
         assert.deepEqual(JSON.parse(view).ownPrediction, changed);
       },

@@ -48,8 +48,9 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
       if(!disposed)render();
     }
   }
-  function orderForm(parent,v,kind,initial,submit,busy){
+  function orderForm(parent,v,kind,initial,submit,busy,{status,pending}={}){
     const form=add(parent,"form");
+    const originalNotice=status?.textContent;
     const selects=[];
     for(let i=0;i<4;i++){
       const label=add(form,"label",(i+1)+"位");
@@ -73,8 +74,20 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
       const values=chosen();
       const filled=values.filter(Boolean);
       const duplicate=new Set(filled).size!==filled.length;
-      b.disabled=busy||filled.length!==4||duplicate;
-      feedback.textContent=duplicate?"同じ候補は複数の順位に選べません。":filled.length!==4?`あと${4-filled.length}枠を選択してください。`:"4枠の選択が完了しました。";
+      const changed=kind==="own"&&values.some((id,i)=>id!==(initial?.candidateIds[i]||""));
+      const unchanged=kind==="own"&&!!initial&&!changed;
+      b.disabled=busy||filled.length!==4||duplicate||unchanged;
+      if(status&&!busy){
+        const warning="編集中の予想は未保存です。再取得や画面移動で変更は消えます。";
+        const notice=changed?(pending?originalNotice+warning:warning):originalNotice;
+        if(status.textContent!==notice)status.textContent=notice;
+      }
+      if(duplicate)feedback.textContent="同じ候補は複数の順位に選べません。";
+      else if(filled.length!==4)feedback.textContent=`あと${4-filled.length}枠を選択してください。`;
+      else if(unchanged)feedback.textContent="取得時の提出内容と同じです。";
+      else if(changed&&pending)feedback.textContent="前の送信結果は未確認です。編集中の予想は未保存です。";
+      else if(changed)feedback.textContent="未保存です。「予想を保存」を押してください。";
+      else feedback.textContent="4枠の選択が完了しました。";
       selects.forEach(field=>field.setAttribute("aria-invalid",duplicate&&field.value&&values.filter(v=>v===field.value).length>1?"true":"false"));
     }
     selects.forEach(s=>s.addEventListener("change",update));update();
@@ -109,7 +122,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     if(v.actions.save||v.actions.open)add(root,"p","予想の受付は先着200人です。提出済みの予想は締切まで変更できます。");
     if(v.actions.save){
       add(root,"h3","あなたの予想");
-      orderForm(root,v,"own",v.ownPrediction,p=>controller.save(p),busy);
+      orderForm(root,v,"own",v.ownPrediction,p=>controller.save(p),busy,{status,pending:state.notice==="prediction_missing"});
     }else if(v.ownPicks.length){
       add(root,"h3","あなたの予想");
       const ol=add(root,"ol");v.ownPicks.forEach(p=>add(ol,"li",p.label));

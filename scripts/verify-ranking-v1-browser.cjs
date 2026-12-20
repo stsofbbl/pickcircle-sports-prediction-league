@@ -55,10 +55,10 @@ const panel=RankingFixture.mountRankingPanel(root,controller);
 const check=(ok,message)=>{if(!ok)throw Error(message);};
 const action=name=>root.querySelector('[data-action="'+name+'"]');
 async function idle(){for(let i=0;i<50;i++){await Promise.resolve();if(!controller.getState().busy){await Promise.resolve();await Promise.resolve();return;}}throw Error("operation did not finish");}
-function fill(kind){
+function fill(kind,ids=pick.candidateIds){
  for(let i=0;i<4;i++){
   const field=root.querySelector('[data-pick="'+kind+'-'+i+'"]');
-  field.value=pick.candidateIds[i];field.dispatchEvent(new Event("change"));
+  field.value=ids[i];field.dispatchEvent(new Event("change"));
  }
 }
 (async()=>{
@@ -111,22 +111,36 @@ function fill(kind){
  check(calls.filter(c=>c.name.endsWith("_save")).length===1,"save not dispatched exactly once");
  check(controller.getState().view.ownPrediction.candidateIds.join(",")==="a,b,c,d","save not reloaded");
  check(root.textContent.includes("保存応答・再取得"),"confirmation not displayed");
+ const savedOrder=[...root.querySelectorAll('[data-pick^="own-"]')];
+ const changePick=(index,id)=>{savedOrder[index].value=id;savedOrder[index].dispatchEvent(new Event("change"));};
+ check(action("save").disabled,"unchanged order can overwrite a newer submission");
+ changePick(0,"b");
+ check(!root.textContent.includes("保存応答・再取得")&&root.textContent.includes("未保存")&&action("save").disabled,"duplicate edit retained confirmation");
+ changePick(1,"a");
+ check(!action("save").disabled&&root.textContent.includes("未保存")&&root.scrollWidth<=root.clientWidth,"valid edit status or width");
+ fill("own");
+ check(action("save").disabled&&!root.textContent.includes("未保存"),"reverting an edit left it dirty");
+ action("save").closest("form").dispatchEvent(new Event("submit",{cancelable:true}));
+ await idle();
+ check(calls.filter(c=>c.name.endsWith("_save")).length===1,"unchanged prediction replayed");
  check(!root.querySelector("img")&&!root.querySelector("script"),"untrusted label was parsed as HTML");
  readOnly=true;await panel.refresh();
  check(!action("save")&&!root.textContent.includes("予想受付中")&&root.textContent.includes("あなたの予想")&&root.textContent.includes("締切は変わりません"),"paused prediction missing or editable");
  check(root.scrollWidth<=root.clientWidth&&action("refresh").getBoundingClientRect().height>=44,"read-only detail overflows");
  readOnly=false;await panel.refresh();
+ const changedOrder=["b","a","c","d"];
  paused=true;
- fill("own");action("save").click();await idle();
+ fill("own",changedOrder);action("save").click();await idle();
  check(!action("save")&&action("refresh")&&root.textContent.includes("保存を一時停止")&&root.textContent.includes("締切は変わりません"),"missing pause guidance");
  check(!root.textContent.includes("internal-detail")&&!root.textContent.includes("保存応答・再取得"),"unsafe pause notice");
  paused=false;action("refresh").click();await idle();
  check(action("save")&&!root.textContent.includes("保存を一時停止")&&calls.filter(c=>c.name.endsWith("_save")).length===2,"refresh resent prediction or left stale pause");
- late=true;fill("own");action("save").click();await idle();
+ late=true;fill("own",changedOrder);action("save").click();await idle();
  check(!action("save")&&!root.querySelector("ol")&&root.textContent.includes("締切を過ぎたか")&&!root.textContent.includes("internal-detail"),"late save guidance");
  check(root.scrollWidth<=root.clientWidth&&action("refresh").getBoundingClientRect().height>=44,"late save mobile layout");
  late=false;lost=true;
  for(const [ownPrediction,message] of [[null,"提出済みの予想を確認できません"],[pick,"送信した予想と一致しています"],[{version:1,candidateIds:["b","a","c","d"]},"送信した予想と異なります"]]){
+  snapshot={...snapshot,ownPrediction:null};
   await panel.refresh();
   fill("own");action("save").click();await idle();
   check(!action("save")&&root.textContent.includes("再送せず再取得"),"ambiguous response failed to clear form");
@@ -134,6 +148,11 @@ function fill(kind){
   action("refresh").click();await idle();
   check(root.textContent.includes(message)&&!root.textContent.includes("保存応答・再取得"),"misleading submission status");
   check(root.querySelector('[data-pick="own-0"]').value===(ownPrediction?.candidateIds[0]||""),"stale local pick displayed");
+  if(!ownPrediction){
+   fill("own");
+   check(root.textContent.includes("提出済みの予想を確認できません")&&root.textContent.includes("未保存")
+     &&!root.textContent.includes("「予想を保存」を押してください"),"edit hid the unresolved first submission");
+  }
   check(root.scrollWidth<=root.clientWidth,"reconciliation notice overflow");
  }
  lost=false;
