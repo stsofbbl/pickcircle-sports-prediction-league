@@ -147,8 +147,8 @@ function clubAppRoutes(scenario, setup) {
   return routes;
 }
 
-async function browse(chrome, scenario, rpc) {
-  const setup = "(" + installScenario.toString() + ")(" + JSON.stringify(scenario) + ");";
+async function browse(chrome, scenario, rpc, install = installScenario) {
+  const setup = "(" + install.toString() + ")(" + JSON.stringify(scenario) + ");";
   return browseFixture(chrome, scenario, rpc, clubAppRoutes(scenario, setup));
 }
 
