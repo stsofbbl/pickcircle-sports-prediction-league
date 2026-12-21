@@ -104,4 +104,10 @@ function verifyGateway(copy) {
   assert.throws(() => copy(gateway + "SET LOCAL ROLE service_role;"), /permission denied to set role/);
 }
 
-module.exports = { verifyIdentity };
+function verifyRestoredCatalog(first, second) {
+  const raw = fingerprint(first, catalog);
+  assert.equal(raw.split("\n").length, 18);
+  assert.equal(fingerprint(second, catalog), raw);
+}
+
+module.exports = { verifyIdentity, verifyRestoredCatalog };

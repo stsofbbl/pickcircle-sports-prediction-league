@@ -2,12 +2,13 @@
 const assert = require("node:assert/strict");
 const { disposableDatabase } = require("./postgres.cjs");
 const { verifyPagesRestore } = require("./ranking-pages.cjs");
-const { verifyIdentity } = require("./ranking-identity.cjs");
+const { verifyIdentity, verifyRestoredCatalog } = require("./ranking-identity.cjs");
 const { verifyHold } = require("./ranking-hold.cjs");
 const gateway = "CREATE ROLE authenticator NOLOGIN NOINHERIT; GRANT anon, authenticated TO authenticator;";
 
 const club = "00000000-0000-0000-0000-000000000010";
 const cup = "b0000000-0000-4000-8000-000000000099";
+const players = ["00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000012"];
 const picks = [
   { version: 1, candidateIds: ["a", "b", "c", "d"] },
   { version: 1, candidateIds: ["b", "a", "d", "c"] },
@@ -22,12 +23,12 @@ function asUser(sql, user, statement) {
     COMMIT;`);
 }
 
-function savePick(sql, user, pick) {
-  const saved = asUser(sql, user, `SELECT public.ranking_v1_api_save('${club}','${cup}',auth.uid(),'${JSON.stringify(pick)}');`);
+function savePick(sql, user, pick, event = cup) {
+  const saved = asUser(sql, user, `SELECT public.ranking_v1_api_save('${club}','${event}',auth.uid(),'${JSON.stringify(pick)}');`);
   assert.deepEqual(JSON.parse(saved).prediction, pick);
 }
 
-function submitPicks(sql, inputs) {
+function submitPicks(sql, inputs, { event = cup, sport = "baseball", orders = picks, interval = "2 days" } = {}) {
   sql(`BEGIN;
     ${inputs}
     SET LOCAL SESSION AUTHORIZATION authenticator;
@@ -35,12 +36,12 @@ function submitPicks(sql, inputs) {
     SET LOCAL ROLE authenticated;
     DO $case$ DECLARE draft jsonb;
     BEGIN
-      draft:=public.ranking_v1_api_create_draft('${club}','${cup}',auth.uid(),'New Cup','baseball',
-        now()+interval '2 days',(SELECT config FROM inputs));
-      PERFORM public.ranking_v1_api_open('${club}','${cup}',auth.uid(),draft->>'revision');
+      draft:=public.ranking_v1_api_create_draft('${club}','${event}',auth.uid(),'New Cup','${sport}',
+        now()+interval '${interval}',(SELECT config FROM inputs));
+      PERFORM public.ranking_v1_api_open('${club}','${event}',auth.uid(),draft->>'revision');
     END $case$;
     COMMIT;`);
-  for (const [i, pick] of picks.entries()) savePick(sql, i + 1, pick);
+  for (const [i, pick] of orders.entries()) savePick(sql, i + 1, pick, event);
 }
 
 // Use the fixture's closed event so the open cup still tests pre-deadline privacy.
@@ -62,8 +63,8 @@ function verifyVisibility(sql, expected = picks) {
     const closed = snapshot(i + 1, "finalize-case");
     assert.deepEqual(closed.result, picks[0]);
     assert.deepEqual(closed.ranking.map(({ playerId, rank, score }) => [playerId, rank, score]), [
-      ["00000000-0000-0000-0000-000000000001", 1, 32.8],
-      ["00000000-0000-0000-0000-000000000012", 2, 11.6],
+      [players[0], 1, 32.8],
+      [players[1], 2, 11.6],
     ]);
   }
   for (const event of [cup, "finalize-case"]) assert.throws(() => snapshot(3, event), /ranking scope denied/);
@@ -209,6 +210,83 @@ async function verifyRankingRestore(t, source, { inputs, dataDigest, verifyGate 
     });
     verifyVisibility(sql);
   });
+  await t.test("six sports preserve separate private picks, deadlines and rankings across two restores", child => {
+    verifySportsRestore(child, source, inputs, digest, verifyGate);
+    assert.deepEqual(digest(sql), before);
+  });
+}
+
+// Use the original catalog as the identity reference for both restores.
+// pg_restore may represent owner-only grants as default ACLs on the first copy.
+function verifySportsRestore(t, source, inputs, digest, verifyGate) {
+  const seed = restoreWithRoles(t, source);
+  const sports = ["volleyball", "tennis", "table-tennis", "rugby", "swimming", "judo"];
+  const events = sports.map((sport, i) => ({
+    sport, event: "b0000000-0000-4000-8000-" + String(310 + i).padStart(12, "0"),
+    orders: i % 2 ? [picks[1], picks[0]] : picks, podium: i % 2 ? [players[1], players[0]] : players,
+  }));
+  const snapshot = (sql, user, event) => JSON.parse(asUser(sql, user,
+    `SELECT public.ranking_v1_api_snapshot('${club}','${event}',auth.uid());`));
+  const close = (sql, event) => asUser(sql, 1,
+    `SELECT public.ranking_v1_api_close('${club}','${event}',auth.uid());`);
+  const legacy = sql => sql("SELECT to_jsonb(e) FROM public.events e WHERE id='legacy';");
+  const original = legacy(source.sql);
+  assert.ok(original);
+  for (const fixture of events) {
+    submitPicks(seed.sql, inputs, { ...fixture, interval: "20 seconds" });
+    assert.throws(() => close(seed.sql, fixture.event), /deadline not reached/);
+  }
+  const open = restoreWithRoles(t, source, seed.backup());
+  verifyGate(open.sql);
+  assert.deepEqual(digest(open.sql), digest(seed.sql));
+  for (const { event, sport, orders } of events) {
+    for (const user of [1, 2]) {
+      const view = snapshot(open.sql, user, event);
+      assert.equal(view.sportType, sport);
+      assert.equal(view.predictionsPublic, false);
+      assert.deepEqual(view.ownPrediction, orders[user - 1]);
+      assert.deepEqual(view.publishedPredictions, []);
+      assert.equal(asUser(open.sql, user, `SELECT count(*)=1 AND bool_and(user_id=auth.uid())
+        FROM public.predictions WHERE event_id='${event}';`), "t");
+    }
+    assert.throws(() => snapshot(open.sql, 3, event), /ranking scope denied/);
+    assert.equal(asUser(open.sql, 3, `SELECT count(*) FROM public.predictions WHERE event_id='${event}';`), "0");
+  }
+  // Advance through the actual last deadline without rewriting an open event.
+  open.sql(`SELECT pg_sleep(greatest(0, extract(epoch FROM prediction_deadline-clock_timestamp())))
+    FROM public.events WHERE id='${events.at(-1).event}';`);
+  const receipts = new Map();
+  for (const { event, orders } of events) {
+    assert.throws(() => savePick(open.sql, 1, orders[1], event), /prediction closed or unauthorized/);
+    close(open.sql, event);
+    const rev = asUser(open.sql, 1,
+      `SELECT public.ranking_v1_api_review('${club}','${event}',auth.uid())->>'revision';`);
+    const statement = `SELECT public.ranking_v1_api_finalize(
+      '${club}','${event}',auth.uid(),'${rev}','${JSON.stringify(picks[0])}');`;
+    assert.throws(() => asUser(open.sql, 2, statement), /ranking scope denied|ranking admin required/);
+    const result = JSON.parse(asUser(open.sql, 1, statement));
+    assert.equal(result.recovered, false);
+    assert.equal(result.scoreCount, 2);
+    receipts.set(event, statement);
+  }
+  const final = restoreWithRoles(t, source, open.backup()).sql;
+  verifyRestoredCatalog(open.sql, final);
+  verifyGate(final);
+  const confirmed = digest(open.sql);
+  assert.deepEqual(digest(final), confirmed);
+  for (const { event, sport, podium } of events) {
+    const retry = JSON.parse(asUser(final, 1, receipts.get(event)));
+    assert.equal(retry.recovered, true);
+    assert.equal(retry.scoreCount, 2);
+    const first = snapshot(final, 1, event);
+    assert.equal(first.sportType, sport);
+    assert.deepEqual(first.ranking, snapshot(final, 2, event).ranking);
+    assert.deepEqual(first.ranking.map(row => [row.rank, row.score]), [[1, 32.8], [2, 11.6]]);
+    assert.deepEqual(first.ranking.map(row => row.playerId), podium);
+    assert.throws(() => snapshot(final, 3, event), /ranking scope denied/);
+  }
+  assert.deepEqual(digest(final), confirmed);
+  assert.equal(legacy(final), original);
 }
 
 module.exports = { verifyRankingRestore };

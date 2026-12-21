@@ -17,6 +17,9 @@ function installJoin(sql) {
   sql(`BEGIN;
     ${section("create table if not exists public.league_join_requests", "create or replace function public.is_league_member")}
     ${section("create or replace function public.request_club_join", "create or replace function public.list_my_club_join_requests")}
+    ${section("create or replace function public.list_pending_club_join_requests", "create or replace function public.review_club_join_request")}
+    REVOKE ALL ON FUNCTION public.list_pending_club_join_requests(uuid) FROM PUBLIC, anon;
+    GRANT EXECUTE ON FUNCTION public.list_pending_club_join_requests(uuid) TO authenticated;
     REVOKE ALL ON public.league_join_requests FROM anon, authenticated;
     REVOKE ALL ON FUNCTION public.request_club_join(uuid) FROM PUBLIC, anon;
     GRANT EXECUTE ON FUNCTION public.request_club_join(uuid) TO authenticated;
@@ -33,18 +36,21 @@ async function verifyRejoin(source, createDatabase, { actor, club, cup, original
   const { run, snapshot, save, withdraw } = memberView({ actor, club, cup });
   const slot = db => db.sql(`SELECT submission_slot FROM ranking_v1_private.prediction_players
     WHERE event_id='${cup}' AND user_id='${member}';`);
+  const legacyApproval = id => `SELECT request_status FROM public.review_club_join_request('${id}',true);`;
+  const scopedApproval = (id, key) => `SELECT request_status FROM public.decide_club_request(
+    '${club}','${id}','${key}',true);`;
   const retained = slot(source);
   assert.ok(Number(retained) > 0);
-  function approve(db, id, old) {
+  function approve(db, id, old, key) {
     const staleOperations = [save(old, changed), withdraw(old)];
-    const review = `SELECT request_status FROM public.review_club_join_request('${id}',true);`;
-    assert.throws(() => run(db, 2, review), /club admin permission/);
+    const review = key ? scopedApproval(id, key) : legacyApproval(id);
+    assert.throws(() => run(db, 2, review), key ? /unavailable/ : /club admin permission/);
     assert.throws(() => snapshot(db), /ranking scope denied/);
     for (const statement of staleOperations) {
       assert.throws(() => run(db, 2, statement), /ranking scope denied/);
     }
     assert.equal(run(db, 1, review), "approved");
-    assert.throws(() => run(db, 1, review), /pending join request not found/);
+    assert.throws(() => run(db, 1, review), key ? /unavailable/ : /pending join request not found/);
     const current = snapshot(db);
     assert.deepEqual(current.ownPrediction, original);
     assert.notEqual(current.pickRevision, old.pickRevision);
@@ -88,12 +94,35 @@ async function verifyRejoin(source, createDatabase, { actor, club, cup, original
   assert.equal(archived(2, "SELECT count(*) FROM reinvite.recipient_panel();"), "0");
   assert.equal(archived(2, `SELECT reinvite.receipt('${invitation}');`), "");
   assert.throws(() => archived(1, `SELECT request_status FROM public.review_club_join_request('${next}',true);`), /unavailable/);
-  const fresh = approve(copy, next, previous);
-  assert.equal(run(copy, 2, save(fresh, changed)), "t");
-  assert.deepEqual(snapshot(copy).ownPrediction, changed);
-  assert.equal(slot(copy), retained);
-  assert.equal(copy.sql(`SELECT count(*) FROM public.league_join_requests
-    WHERE requester_id='${member}' AND league_id='${club}' AND status='approved';`), "2");
+  // Start both review protocols from the same accepted invitation.
+  const scoped = createDatabase("scoped_rejoin");
+  scoped.restore(copy.backup());
+  const oldList = `SELECT request_id FROM public.list_pending_club_join_requests('${club}');`;
+  const reviewKey = () => run(scoped, 1, `SELECT review_key FROM public.club_review_queue('${club}')
+    WHERE request_id='${next}';`);
+  assert.equal(run(scoped, 1, oldList), next);
+  const staleKey = reviewKey();
+  scoped.sql(`BEGIN;
+    REVOKE EXECUTE ON FUNCTION public.review_club_join_request(uuid,boolean),
+      public.list_pending_club_join_requests(uuid) FROM PUBLIC,anon,authenticated;
+    UPDATE reinvite.review_keys SET review_key=gen_random_uuid();
+    COMMIT;`);
+  const key = reviewKey();
+  assert.ok(staleKey && key && key !== staleKey);
+  assert.throws(() => run(scoped, 1, oldList), /permission denied/);
+  assert.throws(() => run(scoped, 1, legacyApproval(next)), /permission denied/);
+  assert.throws(() => run(scoped, 1, scopedApproval(next, staleKey)), /unavailable/);
+  function approveAndEdit(db, reviewKey) {
+    const fresh = approve(db, next, previous, reviewKey);
+    assert.equal(run(db, 2, save(fresh, changed)), "t");
+    assert.deepEqual(snapshot(db).ownPrediction, changed);
+    assert.equal(slot(db), retained);
+    assert.equal(db.sql(`SELECT count(*) FROM public.league_join_requests
+      WHERE requester_id='${member}' AND league_id='${club}' AND status='approved';`), "2");
+  }
+  approveAndEdit(scoped, key);
+  assert.throws(() => snapshot(copy), /ranking scope denied/);
+  approveAndEdit(copy);
   // Queue approval behind a real profile archive. A disconnected deletion
   // permits approval (probe rolled back). A committed deletion must prevent it.
   run(copy, 1, remove);

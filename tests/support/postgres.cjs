@@ -20,12 +20,13 @@ function startupFailure(log) {
 
 // A random port can already be occupied by another test or client.
 function startWithPortRetry(launch) {
-  for (let attempt = 1; attempt <= 3; attempt++) {
+  const maxAttempts = 8;
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     const port = String(crypto.randomInt(49152, 65536));
     const { status, log, error } = launch(port, attempt);
     if (status === 0) return port;
     const reason = error ? "launch error" : log ? startupFailure(log) : "no log";
-    if (status !== 1 || reason !== "address in use" || attempt === 3) {
+    if (status !== 1 || reason !== "address in use" || attempt === maxAttempts) {
       assert.fail(`PostgreSQL startup failed (${reason}, attempt ${attempt})`);
     }
   }
