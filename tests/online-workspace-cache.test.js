@@ -34,7 +34,7 @@ function harness(online=true) {
     koshienPhase2DraftLoading:false,koshienLaterPhaseLoading:false,koshienPhase2DraftView:{secret:true},koshienLaterPhaseView:{secret:true},koshienOnlineRankingView:{secret:true},
     koshienPhase2DraftMessage:"",koshienPhase2DraftMessageKind:"",koshienLaterPhaseMessage:"",koshienLaterPhaseMessageKind:"",
     els:{confirmDialog:{open:true,close(){this.open=false;}},koshienLaterPreviewRoot:{textContent:"SECRET PICK"}},
-    renderAuthState(){},render(){ctx.rendered=JSON.stringify(ctx.state);},
+    renderAuthState(){},renderAccountRole(user){ctx.displayedRole=user.clubRole;},render(){ctx.rendered=JSON.stringify(ctx.state);},
   });
   vm.runInContext([
     extract("function createOnlineWorkspaceState()","\nlet authSession"),
@@ -163,6 +163,7 @@ test("confirmed membership loss clears old workspace before failing secondary re
  assert.equal(c.state.events.length,0);
  assert.equal(c.onlineLeagueId,"");
  assert.equal(c.onlineAuthUser.clubRole,"member");
+ assert.equal(c.displayedRole,"member");
  assert.equal(c.clubPathwayState.pendingRequests.length,0);
  assert.equal(c.onlineKoshienCatalog.rows.length,0);
  assert.equal(c.clubPathwayState.messageKind,"error");
@@ -239,6 +240,7 @@ test("resume clears private club data after revocation even when history is offl
   }}};
   assert.equal(await c.refreshPendingClubMembershipOnResume(),!offline);
   assert.equal(c.onlineAuthUser.role,"member");
+  assert.equal(c.displayedRole,"member");
   assert.equal(c.onlineAuthUser.clubRole,"member");
   assert.equal(c.onlineLeagueId,"");
   assert.equal(c.state.events.length,0);

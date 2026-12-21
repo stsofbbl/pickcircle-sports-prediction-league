@@ -62,7 +62,7 @@ function harness({ listMyClubs, listMyJoinRequests, activeLeagueId = "stale-club
     invalidateOnlineKoshienScope: () => {},
     refreshOnlineKoshienCatalog: async () => {},
     activateScopedLocalWorkspace: () => false,
-    renderAuthState: () => {},
+    renderAccountRole: () => {},
     render: () => {},
     loadKoshienOnlineState: async () => { onlineLoads += 1; },
   };

@@ -441,7 +441,16 @@ function saveAuthSession(session, remember = session?.remember) {
 
 function currentAuthUser() {
   if (authRecoveryMode) return null;
-  if (isSupabaseAuthEnabled()) return onlineAuthUser;
+  if (isSupabaseAuthEnabled()) {
+    const user = onlineAuthUser;
+    if (!user || clubPathwayState.myClubsViewerId !== user.id || user.role !== "admin") return user;
+    // A fresh membership list can restrict stale session rights, never grant new ones.
+    const leagueId = onlineLeagueId || window.YosoSupabase?.config?.().activeLeagueId;
+    const club = clubPathwayState.myClubs.find(row => row.league_id === leagueId);
+    if (!canReviewClubRequests(club)) return { ...user, role: "member", clubRole: "member" };
+    if (user.clubRole === "owner" && club.membership_role !== "owner") return { ...user, clubRole: "co_owner" };
+    return user;
+  }
   if (!authSession?.userId) return null;
   if (isAuthSessionExpired(authSession)) {
     saveAuthSession(null);
@@ -484,13 +493,18 @@ function renderAuthState() {
   document.body.classList.toggle("auth-locked", !user);
   if (els.authScreen) els.authScreen.hidden = Boolean(user);
   if (els.accountChip) els.accountChip.hidden = !user;
-  if (els.accountName) els.accountName.textContent = user ? `${user.displayName}${user.role === "admin" ? " / 管理者" : ""}` : "";
+  renderAccountRole(user);
   if (!user) {
     if (!authRecoveryMode && !isSupabaseAuthEnabled()) setAuthMode(loadAuthUsers().length ? "login" : "register");
     return;
   }
   if (!isSupabaseAuthEnabled()) ensureParticipantForAuth(user);
   renderAccountSettings(user);
+}
+
+function renderAccountRole(user) {
+  if (els.accountName) els.accountName.textContent = user ? `${user.displayName}${user.role === "admin" ? " / 管理者" : ""}` : "";
+  if (user && els.accountRole) els.accountRole.value = clubRoleLabel(user.clubRole || (user.role === "admin" ? "co_owner" : "member"));
 }
 
 function isSupabaseAuthEnabled() {
@@ -647,7 +661,6 @@ function renderAuthFormMode() {
 function renderAccountSettings(user = currentAuthUser()) {
   if (!user) return;
   if (els.accountUsername) els.accountUsername.value = user.username || "";
-  if (els.accountRole) els.accountRole.value = clubRoleLabel(user.clubRole || (user.role === "admin" ? "co_owner" : "member"));
   if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = user.displayName || "";
   if (els.accountEmailInput) els.accountEmailInput.value = user.email || "";
   if (els.accountIdleTimeout) els.accountIdleTimeout.value = String(user.idleTimeoutMinutes ?? AUTH_DEFAULT_IDLE_TIMEOUT_MINUTES);
@@ -3365,8 +3378,7 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
       throw new Error("所属クラブの取得結果を確認できませんでした。");
     }
     const previousReviews = pathway.busy ? activeClubReviews() : [];
-    clubPathwayState.myClubs = clubs;
-    clubPathwayState.myClubsViewerId = userId;
+    const accessChanged = updateClubMembershipList(pathway, clubs, userId);
     const selected = activeClubRecord();
     const requestedClub = selected || clubs[0];
     if (requestedClub?.league_id && (!selected || !scope.configLeagueId || !scope.leagueId)) {
@@ -3374,7 +3386,7 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
       scope = captureOnlineKoshienScope();
     }
     const activeClub = activeClubRecord();
-    applyVerifiedClubAccess(activeClub, scope.configLeagueId);
+    applyVerifiedClubAccess(activeClub, scope.configLeagueId, accessChanged);
     scope = captureOnlineKoshienScope();
     // Keep verified membership changes even if this request predates a decision.
     if (pathway.reviewVersion !== reviewVersion) return false;
@@ -3450,7 +3462,16 @@ function validClubMemberships(clubs) {
   return Array.isArray(clubs) && clubs.every((club) => Boolean(club?.league_id));
 }
 
-function applyVerifiedClubAccess(activeClub, configLeagueId) {
+function updateClubMembershipList(pathway, clubs, userId) {
+  const previous = activeClubRecord();
+  pathway.myClubs = clubs;
+  pathway.myClubsViewerId = userId;
+  const club = activeClubRecord();
+  return Boolean(previous && (previous.league_id !== club?.league_id
+    || previous.membership_role !== club?.membership_role));
+}
+
+function applyVerifiedClubAccess(activeClub, configLeagueId, accessChanged) {
   // A verified loss of membership is authoritative even if secondary requests fail.
   // Do not keep the former club's event, pending requests or administrator controls.
   if (!activeClub && (onlineLeagueId || configLeagueId)) {
@@ -3463,16 +3484,16 @@ function applyVerifiedClubAccess(activeClub, configLeagueId) {
     clubPathwayState.renameName = null;
     clubPathwayState.renameLeagueId = "";
     onlineAuthUser = { ...onlineAuthUser, clubRole: "member", role: "member" };
-    renderAuthState();
+    renderAccountRole(onlineAuthUser);
     render();
   } else if (activeClub && onlineAuthUser) {
     const clubRole = activeClub.membership_role === "admin" ? "co_owner" : activeClub.membership_role;
     const role = ["owner", "co_owner"].includes(clubRole) ? "admin" : "member";
     if (role !== "admin") clubPathwayState.pendingRequests = [];
-    if (onlineAuthUser.clubRole !== (clubRole || "member") || onlineAuthUser.role !== role) {
+    if (accessChanged || onlineAuthUser.clubRole !== (clubRole || "member") || onlineAuthUser.role !== role) {
       globalThis.YosoRankingV1?.invalidate();
       onlineAuthUser = { ...onlineAuthUser, clubRole: clubRole || "member", role };
-      renderAuthState();
+      renderAccountRole(onlineAuthUser);
       render();
     }
   }
@@ -3546,18 +3567,17 @@ async function refreshPendingClubMembershipOnResume() {
         if (historyConfirmed) clubs = confirmed;
       }
       if (!historyConfirmed && !hadActiveClub) return false;
-      pathway.myClubs = clubs;
-      pathway.myClubsViewerId = userId;
+      const accessChanged = updateClubMembershipList(pathway, clubs, userId);
       if (!historyConfirmed) {
         // A secondary failure cannot preserve lost access or select another club.
-        applyVerifiedClubAccess(clubs.find(club => club.league_id === selectedClubId), selectedClubId);
+        applyVerifiedClubAccess(clubs.find(club => club.league_id === selectedClubId), selectedClubId, accessChanged);
         return false;
       }
       pathway.myRequests = requests;
       const requestedClub = activeClubRecord() || clubs[0];
       if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
       const activeClub = activeClubRecord();
-      applyVerifiedClubAccess(activeClub, selectedClubId);
+      applyVerifiedClubAccess(activeClub, selectedClubId, accessChanged);
       selectedClubId = activeClub?.league_id;
       if (!refreshCurrent()) return false;
 
@@ -6104,6 +6124,12 @@ function renderLeagueAdminManager() {
     els.leagueAdminManager.innerHTML = `<p class="helper-text">オンラインログイン後に管理者を設定できます。</p>`;
     return;
   }
+  const viewer = currentAuthUser();
+  const verified = clubPathwayState.myClubsViewerId === viewer.id;
+  if (verified && !activeClubRecord()) {
+    els.leagueAdminManager.innerHTML = "";
+    return;
+  }
   if (!onlineLeagueMembers.length) {
     els.leagueAdminManager.innerHTML = `<p class="helper-text">リーグ参加者を読み込んでいます。</p>`;
     return;
@@ -6114,13 +6140,14 @@ function renderLeagueAdminManager() {
       ${onlineLeagueMembers.map((member) => {
         const isOwner = member.role === "owner";
         const isCoOwner = member.role === "co_owner" || member.role === "admin";
-        const canToggleAdmin = !isOwner && canManage;
-        const canRemove = member.role === "member" && isClubAdmin();
+        const self = member.userId === viewer.id;
+        const canToggleAdmin = !self && !isOwner && canManage;
+        const canRemove = !self && member.role === "member" && isClubAdmin();
         return `
           <div class="league-admin-row">
             <div>
               <strong>${escapeHtml(member.displayName)}</strong>
-              <span>${escapeHtml(clubRoleLabel(member.role))}</span>
+              <span>${escapeHtml(clubRoleLabel(self && verified ? viewer.clubRole : member.role))}</span>
             </div>
             ${canToggleAdmin ? `<button
                 class="ghost-button"
