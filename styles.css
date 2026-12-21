@@ -3689,55 +3689,27 @@ body[data-theme="day"] .tournament-card {
   flex: 1 1 150px;
 }
 
-.ranking-tabs {
-  display: flex;
-  gap: 7px;
-  overflow-x: auto;
-  margin: 0 0 12px;
-  padding-bottom: 4px;
-}
-
-.ranking-tabs button {
-  flex: 0 0 auto;
-  min-height: 38px;
-  border: 1px solid var(--app-line);
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--app-muted);
-  padding: 0 13px;
-  font-size: 12px;
-}
-
-.ranking-tabs button.is-active {
-  border-color: var(--app-line-strong);
-  background: rgba(240, 168, 190, 0.18);
-  color: var(--app-text);
-}
-
-.ranking-filter-panel {
-  margin: -2px 0 14px;
-  border: 1px solid var(--app-line);
-  border-radius: 18px;
-  background: rgba(36, 36, 40, 0.46);
-  padding: 12px;
-}
-
-body[data-theme="day"] .ranking-filter-panel {
-  background: rgba(255, 255, 255, 0.72);
-}
-
-.ranking-filter {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.ranking-filter-event {
-  grid-template-columns: 1fr;
-}
-
-.ranking-filter[hidden] {
+.scoreboard[hidden],
+.insight-band[hidden] {
   display: none;
+}
+
+.ranking-picker,
+.ranking-picker select {
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ranking-picker select {
+  min-height: 44px;
+  font-size: 16px;
+  text-overflow: ellipsis;
+}
+
+#rankingEventNote {
+  margin: 8px 0 16px;
+  overflow-wrap: anywhere;
 }
 
 .settings-grid {
