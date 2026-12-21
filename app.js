@@ -181,6 +181,18 @@ const defaultState = {
   events: null,
   event: null,
 };
+// Local startup normalizes every saved event before the first render.
+const koshienMatchRounds = [
+  { id: "R1", label: "R1", count: 17 },
+  { id: "R2", label: "R2", count: 16 },
+  { id: "R3", label: "R3", count: 8 },
+  { id: "QF", label: "QF", count: 4 },
+  { id: "SF", label: "SF", count: 2 },
+  { id: "F", label: "FINAL", count: 1 },
+];
+
+const koshienMatchRoundIds = new Set(koshienMatchRounds.map((round) => round.id));
+
 // Once this page enters online mode, never write its workspace to the legacy shared key.
 let onlineWorkspaceMode = isSupabaseAuthEnabled();
 let scopedLocalWorkspace = null;
@@ -6592,17 +6604,6 @@ const koshienOfficialStageOptions = [
   { value: "runner_up", label: "準優勝", points: 3.5 },
   { value: "champion", label: "優勝", points: 5 },
 ];
-
-const koshienMatchRounds = [
-  { id: "R1", label: "R1", count: 17 },
-  { id: "R2", label: "R2", count: 16 },
-  { id: "R3", label: "R3", count: 8 },
-  { id: "QF", label: "QF", count: 4 },
-  { id: "SF", label: "SF", count: 2 },
-  { id: "F", label: "FINAL", count: 1 },
-];
-
-const koshienMatchRoundIds = new Set(koshienMatchRounds.map((round) => round.id));
 
 function normalizeKoshienMatches(matches = [], teams = []) {
   const sourceById = new Map((Array.isArray(matches) ? matches : []).map((match, index) => {
