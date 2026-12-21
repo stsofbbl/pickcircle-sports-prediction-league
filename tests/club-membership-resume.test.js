@@ -37,6 +37,8 @@ function harness({ clubs, requests }) {
     Date,
     document: { visibilityState: "visible" },
     clubPathwayState: pathway,
+    onlineLeagueId: "",
+    onlineAuthUser: { id: userId, role: "member", clubRole: "member" },
     window: {
       YosoDataService: {
         league: {

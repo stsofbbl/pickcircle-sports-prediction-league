@@ -730,14 +730,20 @@ function restoreReviewCopy(t, source, dump, expected) {
   assert.equal(reviewSnapshot(copy), expected);
   assert.equal(functionAccess(copy), rights);
 
-  // The data alone cannot distinguish a restored legacy grant.
-  const drift = sql => copy(`BEGIN;
-    GRANT EXECUTE ON FUNCTION public.review_club_join_request(uuid,boolean) TO authenticated;
-    ${sql}
-    ROLLBACK;`);
-  assert.equal(reviewSnapshot(drift), expected);
-  assert.notEqual(functionAccess(drift), rights);
-  assert.equal(functionAccess(copy), rights);
+  // Data can match even when a default grant or inherited privilege reopens a retired path.
+  const grantReview = "GRANT EXECUTE ON FUNCTION public.review_club_join_request(uuid,boolean) TO";
+  for (const change of [
+    `${grantReview} authenticated;`,
+    `${grantReview} PUBLIC;`,
+    `CREATE ROLE fixture_reviewer NOLOGIN; ${grantReview} fixture_reviewer;
+      GRANT fixture_reviewer TO authenticated;`,
+    "REVOKE USAGE ON SCHEMA reinvite FROM authenticated;",
+  ]) {
+    const drift = sql => copy(`BEGIN; ${change} ${sql} ROLLBACK;`);
+    assert.equal(reviewSnapshot(drift), expected);
+    assert.notEqual(functionAccess(drift), rights, change);
+    assert.equal(functionAccess(copy), rights);
+  }
   return copy;
 }
 

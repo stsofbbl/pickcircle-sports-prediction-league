@@ -3129,7 +3129,7 @@ function activeReviewClub() {
   const club = activeClubRecord();
   const viewerId = currentAuthUser()?.id;
   if (!viewerId || clubPathwayState.myClubsViewerId !== viewerId || !club?.league_id
-      || !["owner", "co_owner", "admin"].includes(club.membership_role)) return null;
+      || !canReviewClubRequests(club)) return null;
   return club;
 }
 
@@ -3374,44 +3374,23 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
       scope = captureOnlineKoshienScope();
     }
     const activeClub = activeClubRecord();
-    // A verified loss of membership is authoritative even if secondary requests fail.
-    // Do not keep the former club's event, pending requests or administrator controls.
-    if (!activeClub && (onlineLeagueId || scope.configLeagueId)) {
-      invalidateOnlineKoshienScope({ clearWorkspace: true });
-      onlineLeagueId = "";
-      onlineKoshienCatalogSequence++;
-      onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
-      clubPathwayState.pendingRequests = [];
-      clubPathwayState.renameName = null;
-      clubPathwayState.renameLeagueId = "";
-      onlineAuthUser = { ...onlineAuthUser, clubRole: "member", role: "member" };
-      scope = captureOnlineKoshienScope();
-      renderAuthState();
-      render();
-    } else if (activeClub && onlineAuthUser) {
-      const clubRole = activeClub.membership_role === "admin" ? "co_owner" : activeClub.membership_role;
-      const role = ["owner", "co_owner"].includes(clubRole) ? "admin" : "member";
-      if (role !== "admin") clubPathwayState.pendingRequests = [];
-      if (onlineAuthUser.clubRole !== (clubRole || "member") || onlineAuthUser.role !== role) {
-        onlineAuthUser = { ...onlineAuthUser, clubRole: clubRole || "member", role };
-        renderAuthState();
-        render();
-      }
-    }
+    applyVerifiedClubAccess(activeClub, scope.configLeagueId);
+    scope = captureOnlineKoshienScope();
     // Keep verified membership changes even if this request predates a decision.
     if (pathway.reviewVersion !== reviewVersion) return false;
     pathway.pendingRequests = pathway.busy && activeReviewClub()
       ? previousReviews.filter(row => row.league_id === activeClub.league_id) : [];
     const [requests, pending] = await Promise.all([
       league?.listMyJoinRequests?.() || [],
-      activeClub && ["owner", "co_owner", "admin"].includes(activeClub.membership_role)
+      canReviewClubRequests(activeClub)
         ? league?.listPendingJoinRequests?.({ leagueId: activeClub.league_id }) || []
         : [],
     ]);
     if (!requestCurrent() || pathway.reviewVersion !== reviewVersion
         || activeClub?.league_id !== activeClubRecord()?.league_id) return false;
-    if (!validClubRequestHistory(requests)) {
-      throw new Error("申請履歴を確認できませんでした。");
+    if (!validClubRequestHistory(requests)
+        || !validPendingClubReviews(pending, activeClub?.league_id, league?.scopedReviews)) {
+      throw new Error("申請一覧を確認できませんでした。");
     }
     pathway.myRequests = requests;
     pathway.pendingRequests = pending.map((request) => ({ ...request, league_id: activeClub.league_id }));
@@ -3471,6 +3450,50 @@ function validClubMemberships(clubs) {
   return Array.isArray(clubs) && clubs.every((club) => Boolean(club?.league_id));
 }
 
+function applyVerifiedClubAccess(activeClub, configLeagueId) {
+  // A verified loss of membership is authoritative even if secondary requests fail.
+  // Do not keep the former club's event, pending requests or administrator controls.
+  if (!activeClub && (onlineLeagueId || configLeagueId)) {
+    globalThis.YosoRankingV1?.invalidate();
+    invalidateOnlineKoshienScope({ clearWorkspace: true });
+    onlineLeagueId = "";
+    onlineKoshienCatalogSequence++;
+    onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
+    clubPathwayState.pendingRequests = [];
+    clubPathwayState.renameName = null;
+    clubPathwayState.renameLeagueId = "";
+    onlineAuthUser = { ...onlineAuthUser, clubRole: "member", role: "member" };
+    renderAuthState();
+    render();
+  } else if (activeClub && onlineAuthUser) {
+    const clubRole = activeClub.membership_role === "admin" ? "co_owner" : activeClub.membership_role;
+    const role = ["owner", "co_owner"].includes(clubRole) ? "admin" : "member";
+    if (role !== "admin") clubPathwayState.pendingRequests = [];
+    if (onlineAuthUser.clubRole !== (clubRole || "member") || onlineAuthUser.role !== role) {
+      globalThis.YosoRankingV1?.invalidate();
+      onlineAuthUser = { ...onlineAuthUser, clubRole: clubRole || "member", role };
+      renderAuthState();
+      render();
+    }
+  }
+}
+
+function canReviewClubRequests(club) {
+  return ["owner", "co_owner", "admin"].includes(club?.membership_role);
+}
+
+function validPendingClubReviews(rows, leagueId, scoped) {
+  const seen = new Set();
+  return Array.isArray(rows) && rows.every(row => {
+    const identity = scoped ? row?.review_key : row?.requester_id;
+    if (typeof row?.request_id !== "string" || !row.request_id.trim() || seen.has(row.request_id)
+        || typeof identity !== "string" || !identity.trim()
+        || (row.league_id !== undefined && row.league_id !== leagueId)) return false;
+    seen.add(row.request_id);
+    return true;
+  });
+}
+
 function validClubRequestHistory(requests) {
   return Array.isArray(requests) && requests.every((row) => row?.league_id
     && typeof row.request_id === "string" && row.request_id.trim()
@@ -3492,32 +3515,52 @@ async function refreshPendingClubMembershipOnResume() {
   const pathway = clubPathwayState;
   const previous = pathway.myRequests;
   const hadActiveClub = Boolean(activeClubRecord());
-  const refreshCurrent = () => clubPathwayState === pathway
-    && String(currentAuthUser()?.id || "") === userId;
+  const refreshRequest = {};
+  pathway.refreshRequest = refreshRequest;
+  let selectedClubId = activeClubRecord()?.league_id;
+  const refreshCurrent = () => clubPathwayState === pathway && pathway.refreshRequest === refreshRequest
+    && selectedClubId === activeClubRecord()?.league_id && String(currentAuthUser()?.id || "") === userId;
   lastClubMembershipResumeRefreshAt = now;
   lastClubMembershipResumeRefreshUserId = userId;
 
   const request = (async () => {
     try {
-      let [clubs, requests] = await Promise.all([
+      const [membership, history] = await Promise.allSettled([
         league.listMyClubs(),
         league.listMyJoinRequests(),
       ]);
+      let clubs = membership.value;
+      const requests = history.value;
       if (!refreshCurrent() || pathway.busy || pathway.myRequests !== previous) return false;
-      if (!validClubMemberships(clubs) || !validClubRequestHistory(requests)) return false;
-
-      if (needsClubConfirmation(previous, requests, clubs)) {
-        clubs = await league.listMyClubs();
-        if (!refreshCurrent() || pathway.busy || pathway.myRequests !== previous || !validClubMemberships(clubs)) return false;
+      if (!validClubMemberships(clubs)) return false;
+      let historyConfirmed = validClubRequestHistory(requests);
+      if (historyConfirmed && needsClubConfirmation(previous, requests, clubs)) {
+        let confirmed;
+        try {
+          confirmed = await league.listMyClubs();
+        } catch {
+          // Keep the first verified membership list, but defer the decision.
+        }
+        if (!refreshCurrent() || pathway.busy || pathway.myRequests !== previous) return false;
+        historyConfirmed = validClubMemberships(confirmed);
+        if (historyConfirmed) clubs = confirmed;
       }
+      if (!historyConfirmed && !hadActiveClub) return false;
       pathway.myClubs = clubs;
       pathway.myClubsViewerId = userId;
+      if (!historyConfirmed) {
+        // A secondary failure cannot preserve lost access or select another club.
+        applyVerifiedClubAccess(clubs.find(club => club.league_id === selectedClubId), selectedClubId);
+        return false;
+      }
       pathway.myRequests = requests;
       const requestedClub = activeClubRecord() || clubs[0];
       if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
+      const activeClub = activeClubRecord();
+      applyVerifiedClubAccess(activeClub, selectedClubId);
+      selectedClubId = activeClub?.league_id;
       if (!refreshCurrent()) return false;
 
-      const activeClub = activeClubRecord();
       const joinedFirstClub = !hadActiveClub && Boolean(activeClub);
       if (joinedFirstClub) {
         await loadKoshienOnlineState({ force: true });

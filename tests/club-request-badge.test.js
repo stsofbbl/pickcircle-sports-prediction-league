@@ -6,7 +6,7 @@ const vm = require("node:vm");
 
 const app = fs.readFileSync(path.resolve(__dirname, "..", "app.js"), "utf8");
 const start = app.indexOf("function activeClubRecord()");
-const end = app.indexOf("\nfunction saveActiveClub(", start);
+const end = app.indexOf("\nasync function handleClubPathwayAction(", start);
 const clubRendering = app.slice(start, end);
 
 function renderForRole(role, pendingRequests) {

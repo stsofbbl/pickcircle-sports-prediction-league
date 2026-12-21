@@ -223,3 +223,27 @@ test("sign-in preserves a pending invitation but never carries another viewer's 
  c.applyOnlineAuthUser({id:"B"});
  assert.equal(c.clubPathwayState.inviteCode || "","");
 });
+
+test("resume clears private club data after revocation even when history is offline",async()=>{
+ for(const offline of [false,true]){
+  const h=harness(),c=installClubFunctions(h);
+  c.state=JSON.parse(h.legacy);
+  c.onlineAuthUser={id:"A",role:"admin",clubRole:"owner"};
+  Object.assign(c,{document:{visibilityState:"visible"},clubMembershipResumeRefresh:null,lastClubMembershipResumeRefreshUserId:""});
+  Object.assign(c.clubPathwayState,{myClubs:[{league_id:"club-A",membership_role:"owner"}],
+   myRequests:[{request_status:"pending",league_id:"club-B",request_id:"other"}],pendingRequests:[{name:"private request"}]});
+  c.onlineKoshienCatalog={rows:[{name:"private event"}]};
+  c.window.YosoDataService={league:{listMyClubs:async()=>[],listMyJoinRequests:async()=>{
+   if(offline)throw Error("offline history");
+   return [];
+  }}};
+  assert.equal(await c.refreshPendingClubMembershipOnResume(),!offline);
+  assert.equal(c.onlineAuthUser.role,"member");
+  assert.equal(c.onlineAuthUser.clubRole,"member");
+  assert.equal(c.onlineLeagueId,"");
+  assert.equal(c.state.events.length,0);
+  assert.equal(c.clubPathwayState.pendingRequests.length,0);
+  assert.equal(c.onlineKoshienCatalog.rows.length,0);
+  assert.ok(!c.rendered.includes("OLD PRIVATE"));
+ }
+});
