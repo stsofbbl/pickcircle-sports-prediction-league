@@ -593,6 +593,10 @@ function reviewSnapshot(sql) {
     SELECT jsonb_agg(to_jsonb(m) ORDER BY league_id,user_id) FROM public.league_members m;`);
 }
 
+const restartReviews = `REVOKE EXECUTE ON FUNCTION public.list_pending_club_join_requests(uuid) FROM PUBLIC,anon,authenticated;
+  UPDATE reinvite.review_keys SET review_key=gen_random_uuid();
+  GRANT EXECUTE ON FUNCTION public.decide_club_request(uuid,uuid,uuid,boolean) TO authenticated;`;
+
 test("offline restore rejects stale history and retires both old review paths before reopening", t => {
   if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
   const cluster = disposableDatabase(t);
@@ -623,7 +627,7 @@ test("offline restore rejects stale history and retires both old review paths be
     if (reviewSnapshot(copy) !== original) throw Error("review snapshot differs");
     copy(`BEGIN;
       REVOKE EXECUTE ON FUNCTION public.review_club_join_request(uuid,boolean) FROM PUBLIC,anon,authenticated;
-      UPDATE reinvite.review_keys SET review_key=gen_random_uuid();
+      ${restartReviews}
       ${end};`);
   }
   assert.throws(() => cutover(obsolete.sql, "COMMIT"), /snapshot differs/);
@@ -631,6 +635,7 @@ test("offline restore rejects stale history and retires both old review paths be
   assert.equal(reviewSnapshot(current.sql), original);
   assert.equal(current.sql("BEGIN;" + as(owner, review(pendingId, false)) + "ROLLBACK;"), "rejected");
   cutover(current.sql, "COMMIT");
+  expectFailure(current.sql, owner, pending);
   expectFailure(current.sql, owner, review(pendingId, false));
   expectFailure(current.sql, owner, decide(open, true));
   expectFailure(current.sql, owner, decide(closed, true));
@@ -702,6 +707,40 @@ async function backupWithQueuedReview(source, card, pendingCard, scoped, commit)
   }
 }
 
+// pg_dump does not recreate cluster roles. Compare effective rights by
+// signature, since object identifiers differ between independent clusters.
+function functionAccess(sql) {
+  return sql(`SELECT n.nspname, p.proname, pg_get_function_identity_arguments(p.oid), r.rolname,
+      has_schema_privilege(r.oid,n.oid,'USAGE'), has_function_privilege(r.oid,p.oid,'EXECUTE')
+    FROM pg_proc p JOIN pg_namespace n ON n.oid=p.pronamespace CROSS JOIN pg_roles r
+    WHERE n.nspname IN ('public','reinvite') AND r.rolname IN ('anon','authenticated')
+    ORDER BY 1,2,3,4;`);
+}
+
+function restoreReviewCopy(t, source, dump, expected) {
+  const restored = disposableDatabase(t).createDatabase("after_wait");
+  const copy = restored.sql;
+  assert.notEqual(copy("SHOW data_directory;"), source.sql("SHOW data_directory;"));
+  assert.throws(() => restored.restore(dump), /role .* does not exist/);
+  assert.equal(copy("SELECT to_regnamespace('reinvite') IS NULL AND to_regclass('public.league_join_requests') IS NULL;"), "t");
+  copy("CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;");
+  restored.restore(dump);
+  const rights = functionAccess(source.sql);
+  assert.ok(rights.includes("review_club_join_request") && rights.includes("decide_club_request"));
+  assert.equal(reviewSnapshot(copy), expected);
+  assert.equal(functionAccess(copy), rights);
+
+  // The data alone cannot distinguish a restored legacy grant.
+  const drift = sql => copy(`BEGIN;
+    GRANT EXECUTE ON FUNCTION public.review_club_join_request(uuid,boolean) TO authenticated;
+    ${sql}
+    ROLLBACK;`);
+  assert.equal(reviewSnapshot(drift), expected);
+  assert.notEqual(functionAccess(drift), rights);
+  assert.equal(functionAccess(copy), rights);
+  return copy;
+}
+
 test("restore waits for reviews already queued when applications pause", async t => {
   if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
   for (const scoped of [false, true]) for (const commit of [true, false]) {
@@ -720,20 +759,17 @@ test("restore waits for reviews already queued when applications pause", async t
       const before = reviewSnapshot(db);
       const { dump, expected } = await backupWithQueuedReview(source, card, pendingCard, scoped, commit);
       assert.equal(expected === before, !commit);
-      const restored = cluster.createDatabase("after_wait");
-      restored.restore(dump);
-      const copy = restored.sql;
-      assert.equal(reviewSnapshot(copy), expected);
+      const copy = restoreReviewCopy(child, source, dump, expected);
       assert.equal(actor(copy, member, history), key + (commit ? ":approved" : ":pending"));
       assert.equal(actor(copy, member, membership), commit ? "member" : "");
       assertPaused(copy, pendingCard);
-      const restart = `UPDATE reinvite.review_keys SET review_key=gen_random_uuid();
-        GRANT EXECUTE ON FUNCTION public.decide_club_request(uuid,uuid,uuid,boolean) TO authenticated;`;
-      copy("BEGIN;" + restart + "ROLLBACK;");
+      copy("BEGIN;" + restartReviews + "ROLLBACK;");
       assertPaused(copy, pendingCard);
       assert.equal(reviewSnapshot(copy), expected);
-      copy("BEGIN;" + restart + "COMMIT;");
+      assert.equal(functionAccess(copy), functionAccess(db));
+      copy("BEGIN;" + restartReviews + "COMMIT;");
       assertOtherPathsPaused(copy, pendingCard);
+      expectFailure(copy, owner, pending);
       expectFailure(copy, owner, decide(pendingCard, false));
       expectFailure(copy, owner, decide(card, false));
       const refreshed = JSON.parse(actor(copy, owner, queue)).find(row => row.request_id === other);
@@ -742,4 +778,56 @@ test("restore waits for reviews already queued when applications pause", async t
       assert.equal(reviewSnapshot(db), expected);
     });
   }
+});
+
+test("a mobile legacy review fails closed at cutover and a refreshed scoped screen can decide", async t => {
+  const chrome = process.env.CHROME_BIN || ["google-chrome", "chromium", "chromium-browser"]
+    .find(name => spawnSync(name, ["--version"]).status === 0);
+  if ((!chrome || !available) && !process.env.GITHUB_ACTIONS) return t.skip("Chrome or PostgreSQL unavailable");
+  assert.ok(chrome && available);
+  const { browse } = require("./support/club-browser.cjs");
+  const { sql, restoreCopy } = disposableDatabase(t);
+  installLinkedAccounts(sql);
+  const db = restoreCopy(copyName);
+  db("BEGIN;\n" + apply + "\nCOMMIT;");
+  const key = actor(db, member, request);
+  const [old] = JSON.parse(actor(db, owner, queue));
+  const user = { id: owner, displayName: "Owner", clubRole: "owner" };
+  const screen = { user, owner: true, approve: true, archived: false, width: 320, clubName: "Test" };
+  const rows = call => JSON.parse(actor(db, owner, `SELECT json_agg(r) FROM public.${call} r`) || "[]");
+  const attempts = [];
+  await browse(chrome, { ...screen, uncertain: true }, (name, args) => {
+    if (name === "list_my_clubs" || name === "list_my_club_join_requests") return { data: rows(name + "()") };
+    if (name === "list_pending_club_join_requests") {
+      assert.deepEqual(args, { p_league_id: club });
+      return { data: rows(`list_pending_club_join_requests('${club}')`) };
+    }
+    assert.equal(name, "review_club_join_request");
+    assert.deepEqual(args, { p_request_id: key, p_approve: true });
+    attempts.push(name);
+    // The screen has loaded, but the database now requires a fresh scoped key.
+    db("BEGIN;" + pauseApplications + restartReviews + "COMMIT;");
+    expectFailure(db, owner, review(key, true));
+    return { error: { code: "42501", message: "internal-detail" } };
+  });
+  assert.equal(actor(db, member, membership), "");
+  assert.equal(actor(db, member, history), key + ":pending");
+  expectFailure(db, owner, pending);
+  expectFailure(db, owner, decide(old, true));
+  const [fresh] = JSON.parse(actor(db, owner, queue));
+  assert.notEqual(fresh.review_key, old.review_key);
+  await browse(chrome, { ...screen, scoped: true }, (name, args) => {
+    if (name === "list_my_clubs" || name === "list_my_club_join_requests") return { data: rows(name + "()") };
+    if (name === "club_review_queue") {
+      assert.deepEqual(args, { p_league_id: club });
+      return { data: JSON.parse(actor(db, owner, queue)) };
+    }
+    assert.equal(name, "decide_club_request");
+    assert.deepEqual(args, { p_league_id: club, p_request_id: key, p_review_key: fresh.review_key, p_approve: true });
+    attempts.push(name);
+    return { data: [JSON.parse(actor(db, owner, decide(fresh, true)))] };
+  });
+  assert.deepEqual(attempts, ["review_club_join_request", "decide_club_request"]);
+  assert.equal(actor(db, member, history), key + ":approved");
+  assert.equal(actor(db, member, membership), "member");
 });

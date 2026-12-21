@@ -3125,12 +3125,17 @@ function clubPathwayMessageMarkup() {
   return `<p class="auth-message ${clubPathwayState.messageKind === "error" ? "is-error" : ""}" role="status">${escapeHtml(clubPathwayState.message)}</p>`;
 }
 
-function activeClubReviews() {
+function activeReviewClub() {
   const club = activeClubRecord();
   const viewerId = currentAuthUser()?.id;
   if (!viewerId || clubPathwayState.myClubsViewerId !== viewerId || !club?.league_id
-      || !["owner", "co_owner", "admin"].includes(club.membership_role)) return [];
-  return clubPathwayState.pendingRequests.filter((request) => request.league_id === club.league_id);
+      || !["owner", "co_owner", "admin"].includes(club.membership_role)) return null;
+  return club;
+}
+
+function activeClubReviews() {
+  const club = activeReviewClub();
+  return club ? clubPathwayState.pendingRequests.filter(request => request.league_id === club.league_id) : [];
 }
 
 function renderClubRequestBadge() {
@@ -3347,6 +3352,7 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
   let scope = captureOnlineKoshienScope();
   const pathway = clubPathwayState;
   const request = {};
+  const reviewVersion = pathway.reviewVersion;
   pathway.refreshRequest = request;
   const requestCurrent = () => clubPathwayState === pathway && pathway.refreshRequest === request
     && isOnlineKoshienScopeCurrent(scope);
@@ -3358,6 +3364,7 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
     if (!validClubMemberships(clubs)) {
       throw new Error("所属クラブの取得結果を確認できませんでした。");
     }
+    const previousReviews = pathway.busy ? activeClubReviews() : [];
     clubPathwayState.myClubs = clubs;
     clubPathwayState.myClubsViewerId = userId;
     const selected = activeClubRecord();
@@ -3391,14 +3398,18 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
         render();
       }
     }
-    pathway.pendingRequests = [];
+    // Keep verified membership changes even if this request predates a decision.
+    if (pathway.reviewVersion !== reviewVersion) return false;
+    pathway.pendingRequests = pathway.busy && activeReviewClub()
+      ? previousReviews.filter(row => row.league_id === activeClub.league_id) : [];
     const [requests, pending] = await Promise.all([
       league?.listMyJoinRequests?.() || [],
       activeClub && ["owner", "co_owner", "admin"].includes(activeClub.membership_role)
         ? league?.listPendingJoinRequests?.({ leagueId: activeClub.league_id }) || []
         : [],
     ]);
-    if (!requestCurrent() || activeClub?.league_id !== activeClubRecord()?.league_id) return false;
+    if (!requestCurrent() || pathway.reviewVersion !== reviewVersion
+        || activeClub?.league_id !== activeClubRecord()?.league_id) return false;
     if (!validClubRequestHistory(requests)) {
       throw new Error("申請履歴を確認できませんでした。");
     }
@@ -3408,9 +3419,10 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
       const restored = activateScopedLocalWorkspace(activeClub);
       if (restored) render();
     }
-  } catch (error) {
-    if (!requestCurrent()) return false;
-    clubPathwayState.message = error?.message || "クラブ情報を取得できませんでした。";
+  } catch {
+    if (!requestCurrent() || pathway.reviewVersion !== reviewVersion) return false;
+    pathway.pendingRequests = [];
+    clubPathwayState.message = "クラブ情報を取得できませんでした。再読み込みしてください。";
     clubPathwayState.messageKind = "error";
     if (renderAfter) renderClubPathways();
     return false;
@@ -3686,32 +3698,34 @@ async function handleClubPathwayAction(button) {
       let result;
       try {
         result = await league?.reviewJoinRequest?.(args);
-      } catch (error) {
-        if (!scoped) throw error;
-        // A lost response may follow a committed decision. Never retry it.
+      } catch {
+        // The decision may have committed before the response was lost.
         result = null;
       }
-      if (!actionCurrent() || activeClubRecord()?.league_id !== club.league_id) return;
-      if (result?.request_id !== requestId || result.league_id !== club.league_id
-          || (scoped ? result.review_key : result.requester_id) !== identity
-          || result.request_status !== (approved ? "approved" : "rejected")) {
-        if (scoped) {
-          let record;
-          if (result == null && typeof league.reviewJoinRequest === "function" && activeClubReviews().includes(pending)) {
-            try {
-              record = await league.reviewRecord?.({ leagueId: club.league_id, requestId });
-            } catch {
-              // The read itself may be unavailable. Keep the reload guidance.
-            }
-            if (!actionCurrent() || !activeClubReviews().includes(pending)) return;
-          }
-          pathway.pendingRequests = pathway.pendingRequests.filter(item => item !== pending);
-          if (record?.request_id === requestId && record.league_id === club.league_id
-              && ["approved", "rejected"].includes(record.status)) {
-            pathway.message = record.status === "approved" ? "現在の審査記録は承認です。" : "現在の審査記録は拒否です。";
-            pathway.messageKind = "";
-            return;
-          }
+      const sameReview = item => item.league_id === club.league_id && item.request_id === requestId
+        && (scoped ? item.review_key : item.requester_id) === identity;
+      // The completed row may already be gone. A rotated key must never match.
+      const reviewCurrent = () => actionCurrent() && activeReviewClub()?.league_id === club.league_id
+        && !activeClubReviews().some(item => item.request_id === requestId && !sameReview(item));
+      if (!reviewCurrent()) return;
+      let record;
+      if (scoped && result == null && typeof league.reviewJoinRequest === "function") {
+        try {
+          record = await league.reviewRecord?.({ leagueId: club.league_id, requestId });
+        } catch {
+          // The read itself may be unavailable. Keep the reload guidance.
+        }
+        if (!reviewCurrent()) return;
+      }
+      // Retire the exact row even when a concurrent refresh replaced its object.
+      pathway.reviewVersion = (pathway.reviewVersion || 0) + 1;
+      pathway.pendingRequests = pathway.pendingRequests.filter(item => !sameReview(item));
+      if (!result || !sameReview(result) || result.request_status !== (approved ? "approved" : "rejected")) {
+        if (record?.request_id === requestId && record.league_id === club.league_id
+            && ["approved", "rejected"].includes(record.status)) {
+          pathway.message = record.status === "approved" ? "現在の審査記録は承認です。" : "現在の審査記録は拒否です。";
+          pathway.messageKind = "";
+          return;
         }
         throw new Error("審査結果を確認できませんでした。再読み込みして申請状況を確認してください。");
       }

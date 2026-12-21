@@ -134,5 +134,5 @@ test("an event outside the current scoped catalog is rejected without a request"
 
 test("production assets expose the club catalog heading with a fresh cache key", () => {
   assert.match(index, /id="homeTournamentHeading"/);
-  assert.match(index, /app\.js\?v=20261217-decisions-sync/);
+  assert.match(index, /app\.js\?v=20261221-review-sync/);
 });

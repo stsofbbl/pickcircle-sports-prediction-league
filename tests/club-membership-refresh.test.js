@@ -97,7 +97,7 @@ test("refreshing an approved first membership selects the club and loads its eve
 
 test("refresh failure stays visible and never claims membership success", async () => {
   const h = harness({
-    listMyClubs: async () => { throw new Error("通信に失敗しました"); },
+    listMyClubs: async () => { throw new Error("internal-fixture-detail"); },
     listMyJoinRequests: async () => [],
   });
 
@@ -105,7 +105,7 @@ test("refresh failure stays visible and never claims membership success", async 
 
   assert.equal(h.context.onlineLeagueId, "");
   assert.equal(h.onlineLoads(), 0);
-  assert.equal(h.context.clubPathwayState.message, "通信に失敗しました");
+  assert.equal(h.context.clubPathwayState.message, "クラブ情報を取得できませんでした。再読み込みしてください。");
   assert.equal(h.context.clubPathwayState.messageKind, "error");
 });
 

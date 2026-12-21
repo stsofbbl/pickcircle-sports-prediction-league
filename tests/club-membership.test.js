@@ -158,3 +158,24 @@ test("scoped review rejects mixed or malformed queues and never retries on the l
   }
   assert.deepEqual(calls, Array(2 + malformed.length).fill("decide_club_request"));
 });
+
+test("a club review rejects conflicting receipts instead of accepting the first row", async () => {
+  const approved = { request_id: "r1", request_status: "approved" };
+  const rejected = { ...approved, request_status: "rejected" };
+  for (const data of [[], [approved, rejected], [rejected, approved], [approved, approved], [approved]]) {
+    const service = loadService({ rpc: async () => ({ data }) });
+    const result = await service.league.reviewJoinRequest({ requestId: "r1", approve: true });
+    assert.equal(result, data.length === 1 ? approved : null);
+  }
+});
+
+test("a retired pending list prompts a reload without showing database errors or falling back", async () => {
+  const calls = [];
+  const service = loadService({ rpc: async name => {
+    calls.push(name);
+    return { error: { code: "42501", message: "internal-detail" } };
+  } });
+  await assert.rejects(service.league.listPendingJoinRequests({ leagueId: "club" }),
+    { message: "加入申請を取得できませんでした。再読み込みしてください。" });
+  assert.deepEqual(calls, ["list_pending_club_join_requests"]);
+});

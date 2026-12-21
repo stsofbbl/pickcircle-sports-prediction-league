@@ -694,8 +694,8 @@
   const isReviewUuid = value => typeof value === "string" && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(value);
 
   async function listPendingClubJoinRequests({ leagueId } = {}) {
-    if (scopedReviews) {
-      try {
+    try {
+      if (scopedReviews) {
         if (!isReviewUuid(leagueId)) throw new Error();
         const rows = await clubRpc("club_review_queue", { p_league_id: leagueId });
         const seen = new Set();
@@ -709,11 +709,11 @@
           return { request_id, requested_at, review_key, reviewable,
             requester_display_name: reviewable ? row.requester_display_name : "退会済み" };
         });
-      } catch {
-        throw new Error("加入申請を取得できませんでした。再読み込みしてください。");
       }
+      return (await clubRpc("list_pending_club_join_requests", { p_league_id: String(leagueId || "").trim() })) || [];
+    } catch {
+      throw new Error("加入申請を取得できませんでした。再読み込みしてください。");
     }
-    return (await clubRpc("list_pending_club_join_requests", { p_league_id: String(leagueId || "").trim() })) || [];
   }
 
   async function readMyClubReview({ leagueId, requestId } = {}) {
@@ -737,7 +737,8 @@
       p_request_id: String(requestId || "").trim(),
       p_approve: Boolean(approve),
     });
-    return Array.isArray(rows) ? rows[0] || null : rows;
+    if (!Array.isArray(rows)) return rows;
+    return rows.length === 1 ? rows[0] || null : null;
   }
 
   async function renameClub({ leagueId, name } = {}) {

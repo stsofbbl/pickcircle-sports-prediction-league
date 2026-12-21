@@ -487,3 +487,148 @@ test("a lost review reads once, ignores stale contexts and never attributes anot
     else assert.equal(state.message, expected, mode);
   }
 });
+
+test("an uncertain review hides server details and retires only that application until refresh", async () => {
+  for (const approve of [true, false]) for (const failure of ["offline", "42501", "PGRST202", "wrong-receipt"]) {
+    const h = reviewHarness(null);
+    const state = h.context.clubPathwayState;
+    const league = h.context.window.YosoDataService.league;
+    const [pending] = state.pendingRequests;
+    const other = { ...pending, request_id: "r2", requester_id: "p2" };
+    state.pendingRequests.push(other);
+    let writes = 0;
+    league.reviewJoinRequest = async () => {
+      writes++;
+      // A membership refresh may have rebuilt the same pending row.
+      state.pendingRequests = state.pendingRequests.map(row => ({ ...row }));
+      if (failure === "wrong-receipt") return other;
+      throw Object.assign(Error("internal-fixture-detail"), { code: failure });
+    };
+    await h.review(approve);
+    assert.equal(state.messageKind, "error");
+    assert.match(h.markup(), /再読み込み/);
+    assert.doesNotMatch(h.markup(), /internal-fixture-detail|承認しました|拒否しました|data-club-request-id="r1"/);
+    assert.match(h.markup(), /data-club-request-id="r2"/);
+    await h.review(!approve);
+    assert.equal(writes, 1);
+    league.listPendingJoinRequests = async () => [pending, other];
+    assert.equal(await h.context.refreshClubPathwayData(), true);
+    assert.match(h.markup(), /data-club-request-id="r1"/);
+    assert.equal(writes, 1);
+  }
+});
+
+test("a late review error cannot change another account or club's feedback", async () => {
+  for (const switchAccount of [true, false]) {
+    const h = reviewHarness(null);
+    const c = h.context;
+    c.window.YosoDataService.league.reviewJoinRequest = async () => {
+      if (switchAccount) h.setUser({ id: "other" });
+      else {
+        c.clubPathwayState.myClubs.push({ ...h.club, league_id: "club-2" });
+        c.onlineLeagueId = "club-2";
+      }
+      c.clubPathwayState.message = "new screen";
+      throw Error("internal-fixture-detail");
+    };
+    await h.review(true);
+    assert.equal(c.clubPathwayState.message, "new screen");
+    assert.equal(c.clubPathwayState.pendingRequests.length, 1);
+  }
+});
+
+test("a list started before the review error cannot restore a stale button", async () => {
+  const h = reviewHarness(null);
+  const c = h.context;
+  const league = c.window.YosoDataService.league;
+  const [row] = c.clubPathwayState.pendingRequests;
+  const other = { ...row, request_id: "r2", requester_id: "p2" };
+  c.clubPathwayState.pendingRequests.push(other);
+  let finishList, staleList, writes = 0;
+  league.listPendingJoinRequests = () => new Promise(resolve => { finishList = resolve; });
+  league.reviewJoinRequest = async () => {
+    writes++;
+    staleList = c.refreshClubPathwayData();
+    throw Error("offline");
+  };
+  await h.review(true);
+  finishList([row, other]);
+  await staleList;
+  assert.match(h.markup(), /data-club-request-id="r2"/);
+  assert.doesNotMatch(h.markup(), /data-club-request-id="r1"/);
+  await h.review(false);
+  assert.equal(writes, 1);
+  league.listPendingJoinRequests = async () => [row];
+  assert.equal(await c.refreshClubPathwayData(), true);
+  assert.match(h.markup(), /data-club-request-id="r1"/);
+});
+
+test("scoped review reconciles a refreshed row once and rejects a late queue during the read", async () => {
+  for (const rotate of [false, true]) {
+    const h = reviewHarness(null);
+    const c = h.context;
+    const state = c.clubPathwayState;
+    const league = c.window.YosoDataService.league;
+    league.scopedReviews = true;
+    const row = { league_id: "club-1", request_id: "r1", review_key: "first", reviewable: true };
+    const other = { ...row, request_id: "r2", review_key: "other" };
+    state.pendingRequests = [row, other];
+    let writes = 0, reads = 0, stale, finish;
+    league.listPendingJoinRequests = async () => [row, other];
+    league.reviewJoinRequest = async () => {
+      writes++;
+      await c.refreshClubPathwayData();
+      throw Error("offline");
+    };
+    league.reviewRecord = async () => {
+      reads++;
+      if (rotate) {
+        league.listPendingJoinRequests = async () => [{ ...row, review_key: "rotated" }, other];
+        await c.refreshClubPathwayData();
+      } else {
+        league.listPendingJoinRequests = () => new Promise(resolve => { finish = resolve; });
+        stale = c.refreshClubPathwayData();
+      }
+      return { request_id: "r1", league_id: "club-1", status: "approved" };
+    };
+    await h.review(true);
+    assert.equal(writes, 1);
+    assert.equal(reads, 1);
+    if (rotate) {
+      assert.equal(state.pendingRequests[0].review_key, "rotated");
+      assert.doesNotMatch(state.message, /承認です|承認しました/);
+    } else {
+      finish([row, other]);
+      await stale;
+      assert.equal(state.message, "現在の審査記録は承認です。");
+      assert.doesNotMatch(h.markup(), /data-club-request-id="r1"/);
+    }
+    assert.match(h.markup(), /data-club-request-id="r2"/);
+  }
+});
+
+test("an already removed row can still confirm the decision for its current administrator", async () => {
+  const h = reviewHarness(null);
+  const state = h.context.clubPathwayState;
+  const [pending] = state.pendingRequests;
+  h.context.window.YosoDataService.league.reviewJoinRequest = async () => {
+    await h.context.refreshClubPathwayData();
+    return { ...pending, request_status: "approved" };
+  };
+  await h.review(true);
+  assert.match(state.message, /承認しました/);
+  assert.equal(state.pendingRequests.length, 0);
+});
+
+test("review refresh hides internal details and retires controls on any failed list", async () => {
+  for (const method of ["listMyClubs", "listMyJoinRequests", "listPendingJoinRequests", "malformed"]) {
+    const h = reviewHarness(null);
+    const league = h.context.window.YosoDataService.league;
+    if (method === "malformed") league.listPendingJoinRequests = async () => ({});
+    else league[method] = async () => { throw Error("internal-fixture-detail"); };
+    assert.equal(await h.context.refreshClubPathwayData(), false);
+    assert.equal(h.context.clubPathwayState.pendingRequests.length, 0);
+    assert.match(h.context.clubPathwayState.message, /再読み込み/);
+    assert.doesNotMatch(h.markup(), /internal-fixture-detail|pending\.map|data-club-action="review"/);
+  }
+});
