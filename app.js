@@ -260,7 +260,6 @@ const els = {
   homeParticipantName: document.querySelector("#homeParticipantName"),
   homeOpenCount: document.querySelector("#homeOpenCount"),
   homeMissingTournamentCount: document.querySelector("#homeMissingTournamentCount"),
-  homeMonthScore: document.querySelector("#homeMonthScore"),
   homeTotalScore: document.querySelector("#homeTotalScore"),
   homeReadinessPanel: document.querySelector("#homeReadinessPanel"),
   homeTournamentHeading: document.querySelector("#homeTournamentHeading"),
@@ -296,8 +295,7 @@ const els = {
   onlineTournamentCreateNotice: document.querySelector("#onlineTournamentCreateNotice"),
   tournamentCreateControls: document.querySelectorAll("[data-tournament-create-control]"),
   saveButton: document.querySelector("#saveButton"),
-  rankingTabs: document.querySelector("#rankingTabs"),
-  rankingFilterPanel: document.querySelector("#rankingFilterPanel"),
+  rankingEventNote: document.querySelector("#rankingEventNote"),
   rankingEventSelect: document.querySelector("#rankingEventSelect"),
   resetButton: document.querySelector("#resetButton"),
   scoreboard: document.querySelector("#scoreboard"),
@@ -3836,6 +3834,7 @@ function onlineTournamentLoadMarkup(view, { compact = false } = {}) {
 }
 
 function renderOnlineTournamentLoadSurfaces() {
+  renderRankingEventOptions();
   renderDashboard();
   renderActiveTournaments();
   renderActiveEventManager();
@@ -3849,7 +3848,6 @@ function renderDashboard() {
     if (els.homeParticipantName) els.homeParticipantName.textContent = participant;
     if (els.homeOpenCount) els.homeOpenCount.textContent = "—";
     if (els.homeMissingTournamentCount) els.homeMissingTournamentCount.textContent = "—";
-    if (els.homeMonthScore) els.homeMonthScore.textContent = "—";
     if (els.homeTotalScore) els.homeTotalScore.textContent = "—";
     if (els.homeReadinessPanel) {
       els.homeReadinessPanel.hidden = true;
@@ -3859,7 +3857,8 @@ function renderDashboard() {
     return;
   }
   const scores = calculateScores();
-  const myScore = scores.find((row) => row.name === participant)?.score || 0;
+  const viewerId = onlineLoadView ? currentAuthUser()?.id : "";
+  const myScore = scores.find(row => viewerId ? row.profileId === viewerId : row.name === participant)?.score;
   const onlineCatalogMode = Boolean(onlineLoadView?.status === "ready");
   const catalogView = onlineCatalogMode ? onlineKoshienCatalogView() : null;
   const catalogRows = catalogView?.rows.filter((row) => row.status !== "archive") || [];
@@ -3878,8 +3877,7 @@ function renderDashboard() {
     ? catalogRows.filter((row) => row.status === "open").length
     : openEvents.length;
   if (els.homeMissingTournamentCount) els.homeMissingTournamentCount.textContent = missingTournamentCount;
-  if (els.homeMonthScore) els.homeMonthScore.textContent = formatScore(myScore);
-  if (els.homeTotalScore) els.homeTotalScore.textContent = formatScore(myScore);
+  if (els.homeTotalScore) els.homeTotalScore.textContent = !rankingEventReady() || myScore == null ? "—" : formatScore(myScore);
   if (els.approvalRuleText) els.approvalRuleText.textContent = `結果確定には${approvalRequired}人の承認が必要`;
   if (els.homeReadinessPanel) els.homeReadinessPanel.hidden = false;
   if (els.homeTournamentHeading) els.homeTournamentHeading.textContent = onlineCatalogMode ? "クラブの大会" : "受付中の大会";
@@ -5425,15 +5423,52 @@ function addAndSelectEvent(event) {
   persist();
 }
 
+function rankingEventReady() {
+  return Boolean(state.event?.id && state.activeEventId === state.event.id)
+    && (!onlineWorkspaceMode || (onlineKoshienLoadState.status === "ready"
+      && loadedKoshienOnlineEventId === state.event.id && Boolean(currentAuthUser())));
+}
+
 function renderRankingEventOptions() {
-  if (!els.rankingEventSelect) return;
-  const currentValue = els.rankingEventSelect.value;
-  els.rankingEventSelect.innerHTML = [
-    `<option value="">全大会</option>`,
-    ...(state.events || []).map((event) => `<option value="${escapeAttr(event.id)}">${escapeHtml(event.name)}</option>`),
-  ].join("");
-  if ([...els.rankingEventSelect.options].some((option) => option.value === currentValue)) {
-    els.rankingEventSelect.value = currentValue;
+  const select = els.rankingEventSelect;
+  if (!select) return;
+  const catalog = onlineWorkspaceMode ? onlineKoshienCatalogView() : null;
+  const loading = onlineWorkspaceMode && onlineKoshienLoadState.status === "loading";
+  const ready = rankingEventReady();
+  // Do not offer cached online events after the viewer or club has changed.
+  const options = [...(catalog ? catalog.rows : state.events || [])];
+  if (ready && !options.some(row => row.id === state.event.id)) options.unshift(state.event);
+  select.replaceChildren(...options.map(row => {
+    const label = row.status === "archive" ? "アーカイブ・" : "";
+    return new Option(label + (row.name || "名称未設定"), row.id);
+  }));
+  if (!ready) select.prepend(new Option(loading ? "読込中…" : "大会を選択してください", ""));
+  select.value = ready ? state.event.id : "";
+  select.disabled = loading || !options.length;
+  els.scoreboard.hidden = !ready;
+  els.insightBand.hidden = !ready;
+  els.saveButton.disabled = !ready;
+  const hint = ready ? "大会を変更すると予想・編集画面も切り替わります。変更前に入力内容を保存してください。"
+    : loading ? "順位を読み込んでいます。"
+    : options.length ? "順位を確認する大会を選んでください。" : "表示できる大会がありません。ホームで大会を確認してください。";
+  els.rankingEventNote.textContent = catalog?.truncated ? hint + " 一覧は最新100件までです。" : hint;
+}
+
+async function changeRankingEvent() {
+  const id = els.rankingEventSelect.value;
+  if (!id) return;
+  if (onlineWorkspaceMode) {
+    if (rankingEventReady() && id === state.event.id) return;
+    if (state.event?.id
+      && !window.confirm("大会を切り替えますか？予想・編集画面の未保存の入力は失われます。")) {
+      renderRankingEventOptions();
+      return;
+    }
+    await selectOnlineKoshienCatalogEvent(id);
+    renderRankingEventOptions();
+  } else {
+    setActiveEvent(id);
+    render();
   }
 }
 
@@ -8872,6 +8907,7 @@ document.addEventListener("click", async (event) => {
   }
   if (event.target.closest("[data-online-catalog-refresh]")) {
     await refreshOnlineKoshienCatalog();
+    renderRankingEventOptions();
     return;
   }
   const onlineTournamentRetry = event.target.closest("[data-online-tournament-retry]");
@@ -8955,19 +8991,7 @@ document.addEventListener("click", async (event) => {
   render();
 });
 
-els.rankingTabs?.querySelectorAll("button").forEach((button) => {
-  button.addEventListener("click", () => {
-    els.rankingTabs.querySelectorAll("button").forEach((item) => item.classList.toggle("is-active", item === button));
-    const label = button.textContent.trim();
-    const shouldShowPanel = label === "カスタム期間" || label === "大会別";
-    if (els.rankingFilterPanel) {
-      els.rankingFilterPanel.hidden = !shouldShowPanel;
-      els.rankingFilterPanel.querySelectorAll("[data-ranking-filter]").forEach((panel) => {
-        panel.hidden = panel.dataset.rankingFilter !== label;
-      });
-    }
-  });
-});
+els.rankingEventSelect?.addEventListener("change", changeRankingEvent);
 
 els.approvalPolicyGroup?.querySelectorAll("[data-approval-policy]").forEach((button) => {
   button.addEventListener("click", () => {

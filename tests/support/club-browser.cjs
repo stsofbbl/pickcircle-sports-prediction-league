@@ -1,7 +1,7 @@
 // Two independent Chrome profiles share only the disposable database. No SDK,
 // remote scripts or real Auth sessions. Exercise the checked-out data service.
 const assert = require("node:assert/strict");
-const { spawn } = require("node:child_process");
+const { spawn, spawnSync } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const os = require("node:os");
@@ -230,4 +230,12 @@ async function verifyClubDecision({ chrome, sql, approve, loseResponse, width })
   assert.ok(reviewed);
 }
 
-module.exports = { browse, verifyClubDecision };
+function testBrowser(t) {
+  const chrome = process.env.CHROME_BIN || ["google-chrome", "chromium", "chromium-browser"]
+    .find(name => spawnSync(name, ["--version"]).status === 0);
+  if (!chrome && !process.env.GITHUB_ACTIONS) return t.skip("Chrome unavailable");
+  assert.ok(chrome);
+  return chrome;
+}
+
+module.exports = { browse, testBrowser, verifyClubDecision };

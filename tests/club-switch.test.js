@@ -188,7 +188,7 @@ test("membership lookup prefers active club id over a stale invite code", async 
 test("club switch assets use fresh production cache keys", () => {
   const index = fs.readFileSync(path.resolve(__dirname, "..", "index.html"), "utf8");
 
-  assert.match(index, /styles\.css\?v=20261217-home-wrap/);
+  assert.match(index, /styles\.css\?v=20261221-ranking-scope/);
   assert.match(index, /js\/data-service\.js\?v=20261221-club-review/);
-  assert.match(index, /app\.js\?v=20261221-workspace/);
+  assert.match(index, /app\.js\?v=20261221-ranking-scope/);
 });
