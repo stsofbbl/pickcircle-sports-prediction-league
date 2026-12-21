@@ -416,7 +416,16 @@ function saveAuthSession(session, remember = session?.remember) {
 
 function currentAuthUser() {
   if (authRecoveryMode) return null;
-  if (isSupabaseAuthEnabled()) return onlineAuthUser;
+  if (isSupabaseAuthEnabled()) {
+    const user = onlineAuthUser;
+    if (!user || clubPathwayState.myClubsViewerId !== user.id || user.role !== "admin") return user;
+    // A fresh membership list can restrict stale session rights, never grant new ones.
+    const leagueId = onlineLeagueId || window.YosoSupabase?.config?.().activeLeagueId;
+    const club = clubPathwayState.myClubs.find(row => row.league_id === leagueId);
+    if (!canReviewClubRequests(club)) return { ...user, role: "member", clubRole: "member" };
+    if (user.clubRole === "owner" && club.membership_role !== "owner") return { ...user, clubRole: "co_owner" };
+    return user;
+  }
   if (!authSession?.userId) return null;
   if (isAuthSessionExpired(authSession)) {
     saveAuthSession(null);
@@ -459,13 +468,18 @@ function renderAuthState() {
   document.body.classList.toggle("auth-locked", !user);
   if (els.authScreen) els.authScreen.hidden = Boolean(user);
   if (els.accountChip) els.accountChip.hidden = !user;
-  if (els.accountName) els.accountName.textContent = user ? `${user.displayName}${user.role === "admin" ? " / 管理者" : ""}` : "";
+  renderAccountRole(user);
   if (!user) {
     if (!authRecoveryMode && !isSupabaseAuthEnabled()) setAuthMode(loadAuthUsers().length ? "login" : "register");
     return;
   }
   if (!isSupabaseAuthEnabled()) ensureParticipantForAuth(user);
   renderAccountSettings(user);
+}
+
+function renderAccountRole(user) {
+  if (els.accountName) els.accountName.textContent = user ? `${user.displayName}${user.role === "admin" ? " / 管理者" : ""}` : "";
+  if (user && els.accountRole) els.accountRole.value = clubRoleLabel(user.clubRole || (user.role === "admin" ? "co_owner" : "member"));
 }
 
 function isSupabaseAuthEnabled() {
@@ -602,7 +616,6 @@ function renderAuthFormMode() {
 function renderAccountSettings(user = currentAuthUser()) {
   if (!user) return;
   if (els.accountUsername) els.accountUsername.value = user.username || "";
-  if (els.accountRole) els.accountRole.value = clubRoleLabel(user.clubRole || (user.role === "admin" ? "co_owner" : "member"));
   if (els.accountDisplayNameInput) els.accountDisplayNameInput.value = user.displayName || "";
   if (els.accountEmailInput) els.accountEmailInput.value = user.email || "";
   if (els.accountIdleTimeout) els.accountIdleTimeout.value = String(user.idleTimeoutMinutes ?? AUTH_DEFAULT_IDLE_TIMEOUT_MINUTES);
@@ -3106,8 +3119,7 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
       throw new Error("所属クラブを確認できませんでした。");
     }
     const previousReviews = pathway.busy ? activeClubReviews() : [];
-    pathway.myClubs = clubs;
-    pathway.myClubsViewerId = userId;
+    applyClubMembershipList(pathway, clubs, userId);
     const requestedClub = activeClubRecord() || clubs[0];
     if (!activeClubRecord() && requestedClub?.league_id) {
       saveActiveClub(requestedClub);
@@ -3182,6 +3194,28 @@ function validClubMemberships(clubs) {
   return Array.isArray(clubs) && clubs.every((club) => Boolean(club?.league_id));
 }
 
+function applyClubMembershipList(pathway, clubs, userId) {
+  const before = currentAuthUser();
+  const previousClub = activeClubRecord();
+  pathway.myClubs = clubs;
+  pathway.myClubsViewerId = userId;
+  const after = currentAuthUser();
+  const club = activeClubRecord();
+  const clubChanged = previousClub && previousClub.league_id !== club?.league_id;
+  const roleChanged = previousClub && previousClub.membership_role !== club?.membership_role;
+  if (clubChanged || roleChanged) {
+    if (clubChanged || !canReviewClubRequests(club)) pathway.pendingRequests = [];
+    renderClubPathways();
+  }
+  if (before.clubRole === after.clubRole && before.role === after.role && !clubChanged && !roleChanged) return;
+  // Refresh controls without saving the workspace or resetting profile edits.
+  renderAccountRole(after);
+  renderLeagueAdminManager();
+  renderTournamentManageList();
+  renderActiveEventManager();
+  renderEvent();
+}
+
 function canReviewClubRequests(club) {
   return ["owner", "co_owner", "admin"].includes(club?.membership_role);
 }
@@ -3228,19 +3262,29 @@ async function refreshPendingClubMembershipOnResume() {
 
   const request = (async () => {
     try {
-      let [clubs, requests] = await Promise.all([
+      const [membership, history] = await Promise.allSettled([
         league.listMyClubs(),
         league.listMyJoinRequests(),
       ]);
       if (!refreshCurrent() || pathway.busy || pathway.myRequests !== previous) return false;
-      if (!validClubMemberships(clubs) || !validClubRequestHistory(requests)) return false;
-
-      if (needsClubConfirmation(previous, requests, clubs)) {
-        clubs = await league.listMyClubs();
-        if (!refreshCurrent() || pathway.busy || pathway.myRequests !== previous || !validClubMemberships(clubs)) return false;
+      let clubs = membership.value;
+      const requests = history.value;
+      if (!validClubMemberships(clubs)) return false;
+      let historyConfirmed = validClubRequestHistory(requests);
+      if (historyConfirmed && needsClubConfirmation(previous, requests, clubs)) {
+        let confirmed;
+        try {
+          confirmed = await league.listMyClubs();
+        } catch {
+          // Retain the first verified list without announcing a new decision.
+        }
+        if (!refreshCurrent() || pathway.busy || pathway.myRequests !== previous) return false;
+        historyConfirmed = validClubMemberships(confirmed);
+        if (historyConfirmed) clubs = confirmed;
       }
-      pathway.myClubs = clubs;
-      pathway.myClubsViewerId = userId;
+      if (!historyConfirmed && !hadActiveClub) return false;
+      applyClubMembershipList(pathway, clubs, userId);
+      if (!historyConfirmed) return false;
       pathway.myRequests = requests;
       const requestedClub = activeClubRecord() || clubs[0];
       if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
@@ -5367,6 +5411,12 @@ function renderLeagueAdminManager() {
     els.leagueAdminManager.innerHTML = `<p class="helper-text">オンラインログイン後に管理者を設定できます。</p>`;
     return;
   }
+  const viewer = currentAuthUser();
+  const verified = clubPathwayState.myClubsViewerId === viewer.id;
+  if (verified && !activeClubRecord()) {
+    els.leagueAdminManager.innerHTML = "";
+    return;
+  }
   if (!onlineLeagueMembers.length) {
     els.leagueAdminManager.innerHTML = `<p class="helper-text">リーグ参加者を読み込んでいます。</p>`;
     return;
@@ -5377,13 +5427,14 @@ function renderLeagueAdminManager() {
       ${onlineLeagueMembers.map((member) => {
         const isOwner = member.role === "owner";
         const isCoOwner = member.role === "co_owner" || member.role === "admin";
-        const canToggleAdmin = !isOwner && canManage;
-        const canRemove = member.role === "member" && isClubAdmin();
+        const self = member.userId === viewer.id;
+        const canToggleAdmin = !self && !isOwner && canManage;
+        const canRemove = !self && member.role === "member" && isClubAdmin();
         return `
           <div class="league-admin-row">
             <div>
               <strong>${escapeHtml(member.displayName)}</strong>
-              <span>${escapeHtml(clubRoleLabel(member.role))}</span>
+              <span>${escapeHtml(clubRoleLabel(self && verified ? viewer.clubRole : member.role))}</span>
             </div>
             ${canToggleAdmin ? `<button
                 class="ghost-button"
