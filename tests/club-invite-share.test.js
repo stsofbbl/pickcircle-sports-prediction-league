@@ -40,6 +40,8 @@ function harness({ role = "owner", code = "ABCDEF", share, canShare, copy, userI
     escapeHtml: (value) => String(value),
     escapeAttr: (value) => String(value),
     render: () => {},
+    renderAccountRole() {}, renderLeagueAdminManager() {}, renderEvent() {},
+    renderActiveEventManager() {}, renderTournamentManageList() {},
   };
   assert.ok(start >= 0 && end > start);
   vm.runInNewContext(app.slice(start, end), context);
@@ -631,4 +633,91 @@ test("a resume membership check and a full refresh respect the newer revocation"
     assert.equal(c.activeClubRecord().membership_role, "member");
     assert.equal(state.pendingRequests.length, 0);
   }
+});
+
+function roleHarness() {
+  const h = resumeReviewHarness();
+  const { c } = h;
+  Object.assign(c, {
+    authRecoveryMode: false,
+    onlineAuthUser: { id: "user-1", displayName: "Viewer", role: "admin", clubRole: "owner" },
+    onlineLeagueMembers: [
+      { userId: "user-1", displayName: "Viewer", role: "owner" },
+      { userId: "user-2", displayName: "Other", role: "member" },
+    ],
+    onlineLeagueAdminSaving: false, onlineLeagueAdminMessage: "",
+    renderAuthFormMode() {},
+    renderAccountSettings() { c.els.accountDisplayNameInput.value = "Viewer"; },
+  });
+  c.document.body = { classList: { toggle() {} } };
+  c.els.accountName = {};
+  c.els.accountDisplayNameInput = {};
+  c.els.accountRole = {};
+  c.els.leagueAdminManager = { querySelectorAll: () => [] };
+  for (const [from, to] of [
+    ["function currentAuthUser()", "function clearAuthSessionStorage()"],
+    ["function renderAuthState()", "function isSupabaseAuthEnabled()"],
+    ["function isClubOwner()", "function activeClubRecord()"],
+    ["function renderLeagueAdminManager()", "async function changeLeagueAdminRole"],
+  ]) {
+    assert.ok(app.indexOf(to) > app.indexOf(from), to);
+    vm.runInNewContext(app.slice(app.indexOf(from), app.indexOf(to)), c);
+  }
+  c.renderAuthState();
+  c.renderLeagueAdminManager();
+  c.els.accountDisplayNameInput.value = "編集中";
+  assert.match(c.els.accountName.textContent, /管理者/);
+  assert.match(c.els.leagueAdminManager.innerHTML, /data-league-member-remove/);
+  return h;
+}
+
+test("confirmed demotion removes account and member controls even when history fails", async () => {
+  for (const resume of [false, true]) for (const offline of [false, true]) {
+    const { c, league, club } = roleHarness();
+    league.listMyClubs = async () => [{ ...club, membership_role: "member" }];
+    if (offline) league.listMyJoinRequests = async () => { throw Error("offline"); };
+    await (resume ? c.refreshPendingClubMembershipOnResume() : c.refreshClubPathwayData({ renderAfter: false }));
+    assert.equal(c.isClubAdmin(), false);
+    assert.equal(c.els.accountDisplayNameInput.value, "編集中");
+    assert.equal(c.els.accountRole.value, "member");
+    assert.doesNotMatch(c.els.leagueAdminManager.innerHTML, /<span>owner<\/span>/);
+    assert.doesNotMatch(c.els.accountName.textContent, /管理者/);
+    assert.doesNotMatch(c.els.leagueAdminManager.innerHTML, /data-league-admin-toggle|data-league-member-remove/);
+  }
+});
+
+test("resume applies verified access loss without confirming another club or granting new rights", async () => {
+  for (const role of ["admin", "co_owner", null]) {
+    const { c, league, club, state } = roleHarness();
+    const previous = state.myRequests;
+    let calls = 0;
+    league.listMyClubs = async () => {
+      if (++calls > 1) throw Error("offline");
+      return role ? [{ ...club, membership_role: role }] : [];
+    };
+    league.listMyJoinRequests = async () => [{ ...previous[0], request_status: "approved" }];
+    assert.equal(await c.refreshPendingClubMembershipOnResume(), false);
+    assert.equal(calls, 2);
+    assert.equal(state.myRequests, previous);
+    assert.equal(c.isClubOwner(), false);
+    assert.equal(c.isClubAdmin(), Boolean(role));
+    assert.doesNotMatch(c.els.leagueAdminManager.innerHTML, /data-league-admin-toggle/);
+    assert.equal(c.els.leagueAdminManager.innerHTML.includes("data-league-member-remove"), Boolean(role));
+    c.onlineAuthUser = { ...c.onlineAuthUser, role: "member", clubRole: "member" };
+    assert.equal(c.isClubAdmin(), false);
+  }
+});
+
+test("history failure clears the old review and invite even for an already restricted session", async () => {
+  const { c, state, league, club } = roleHarness();
+  c.onlineAuthUser = { ...c.onlineAuthUser, role: "member", clubRole: "member" };
+  const [host] = c.els.clubPathwayHosts;
+  c.renderClubPathways();
+  assert.match(host.innerHTML, /data-club-action="review"/);
+  assert.match(host.innerHTML, /club-invite-code/);
+  league.listMyClubs = async () => [{ ...club, membership_role: "member" }];
+  league.listMyJoinRequests = async () => { throw Error("offline"); };
+  assert.equal(await c.refreshPendingClubMembershipOnResume(), false);
+  assert.equal(state.pendingRequests.length, 0);
+  assert.doesNotMatch(host.innerHTML, /data-club-action="review"|club-invite-code/);
 });
