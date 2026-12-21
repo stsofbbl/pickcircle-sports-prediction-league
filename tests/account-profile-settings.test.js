@@ -23,6 +23,7 @@ function accountSaveHarness({ online }) {
     rememberDefault: true,
   };
   const context = vm.createContext({
+    state: {},
     AUTH_DEFAULT_IDLE_TIMEOUT_MINUTES: 30,
     authSession: { userId: "user-id", remember: true },
     els: {
@@ -38,7 +39,7 @@ function accountSaveHarness({ online }) {
     saveUpdatedAuthUser: (nextUser) => calls.push(["save-local-user", nextUser]),
     renameParticipant: (...args) => calls.push(["rename-participant", ...args]),
     saveAuthSession: (...args) => calls.push(["save-local-session", ...args]),
-    applyOnlineAuthUser: (nextUser) => calls.push(["apply-online-user", nextUser]),
+    readOnlineAuthUser: async () => true,
     loadKoshienOnlineState: async (options) => calls.push(["reload-online-state", options]),
     refreshClubPathwayData: async (options) => calls.push(["reload-club-data", options]),
     renderAuthState: () => calls.push(["render-auth"]),

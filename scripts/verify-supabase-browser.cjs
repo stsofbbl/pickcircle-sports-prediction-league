@@ -18,6 +18,7 @@ function extract(start, end) {
 }
 const render = extract('function renderConnectionSettings()', 'function setConnectionMessage');
 const copy = extract('async function copySupabaseSetupUrl()', 'function setAuthMessage');
+const invitationHelpers = extract('function activeClubInviteUrl(', 'function clubPathwayMessageMarkup(');
 const fields = [...new Set([...render.matchAll(/els\.(\w+)/g)].map(match => match[1]))];
 const setup = `
 const errors = [];
@@ -47,6 +48,14 @@ const els = Object.fromEntries(${JSON.stringify(fields)}.map(id=>[id,document.ge
 const state = {connection:{mode:'supabase',supabaseUrl:'https://stale.example',supabaseAnonKey:'stale',leagueId:'friends'}};
 const normalizeConnectionSettings = value => value;
 const UI_TEXT = {connection:{onlineReady:'ready'}};
+const club = {league_id:'current', membership_role:'member', invite_code:'CURRENT9'};
+const clubPathwayState = {myClubsViewerId:'', busy:false};
+const activeClubRecord = () => club;
+const isSupabaseAuthEnabled = () => true;
+let viewer = null;
+const currentAuthUser = () => viewer;
+const setClubPathwayMessage = message => setConnectionMessage(message);
+${invitationHelpers}
 let copied = '';
 Object.defineProperty(navigator,'clipboard',{value:{writeText:async value=>{copied=value;}}});
 function setConnectionMessage(message) { document.getElementById('message').textContent = message; }
@@ -71,10 +80,21 @@ ${copy}
   els.dataConnectionCopyStateButton.addEventListener('click',copySupabaseSetupUrl);
   els.dataConnectionCopyStateButton.click();
   await Promise.resolve();
+  check(!copied,'Signed-out invitation');
+  viewer = {id:'test-user'};
+  clubPathwayState.myClubsViewerId = viewer.id;
+  await copySupabaseSetupUrl();
+  check(!copied,'Member invitation');
+  club.membership_role = 'owner';
+  clubPathwayState.myClubsViewerId = 'previous';
+  await copySupabaseSetupUrl();
+  check(!copied,'Unverified invitation');
+  clubPathwayState.myClubsViewerId = viewer.id;
+  await copySupabaseSetupUrl();
   const invitation=new URL(copied);
-  check(invitation.searchParams.get('inviteCode')==='friends','Wrong invitation');
+  check(invitation.origin===location.origin && invitation.search==='?joinCode=CURRENT9','Wrong invitation');
   check(!invitation.searchParams.has('supabaseUrl')&&!invitation.searchParams.has('supabaseAnonKey'),'Connection leaked into invitation');
-  check(document.getElementById('message').textContent.includes('招待URL'),'Wrong copy message');
+  check(document.getElementById('message').textContent.includes('招待リンクをコピーしました'),'Wrong copy message');
   check(errors.length===0,errors.join(';'));
   document.getElementById('result').textContent=JSON.stringify({scenario,calls,settings:'locked',invitation:'passed'});
   document.documentElement.dataset.result='pass';

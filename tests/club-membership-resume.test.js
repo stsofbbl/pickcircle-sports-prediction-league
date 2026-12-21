@@ -48,6 +48,7 @@ function harness({ clubs, requests }) {
     currentAuthUser: () => userId ? { id: userId } : null,
     isSupabaseAuthEnabled: () => true,
     activeClubRecord: () => selectedClub,
+    onlineLeagueId: "",
     saveActiveClub: (club) => { selectedClub = club; },
     loadKoshienOnlineState: async () => { loads += 1; return { ok: true }; },
     render: () => { renders += 1; },

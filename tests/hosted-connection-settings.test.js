@@ -8,27 +8,19 @@ function functionSource(name, next) {
   return source.slice(source.indexOf(name), source.indexOf(next, source.indexOf(name)));
 }
 
-test('hosted invitation links omit connection credentials and describe joining', async () => {
-  let copied = '';
-  let message = '';
+test('hosted setup uses the verified club invitation path without passing connection credentials', async () => {
+  let action;
   const context = {
-    URL,
-    window: { location: { href: 'https://yoso.example/?dev=1#settings' }, YosoSupabase: {
+    window: { YosoSupabase: {
       allowsConnectionOverrides: () => false,
-      config: () => ({ url: 'https://official.supabase.co', anonKey: 'public-test-key', inviteCode: 'friends' }),
+      config: () => ({ url: 'https://official.supabase.co', anonKey: 'public-test-key', inviteCode: 'stale' }),
     } },
-    state: { connection: { leagueId: 'friends' } },
-    navigator: { clipboard: { writeText: async text => { copied = text; } } },
-    setConnectionMessage: text => { message = text; },
+    activeClubRecord: () => ({ league_id: 'current-club' }),
+    transferClubInvitation: async (...args) => { action = args; },
   };
   vm.runInNewContext(functionSource('async function copySupabaseSetupUrl()', 'function setAuthMessage'), context);
   await context.copySupabaseSetupUrl();
-  const url = new URL(copied);
-  assert.equal(url.searchParams.get('inviteCode'), 'friends');
-  assert.equal(url.searchParams.has('supabaseUrl'), false);
-  assert.equal(url.searchParams.has('supabaseAnonKey'), false);
-  assert.equal(url.searchParams.has('dev'), false);
-  assert.match(message, /招待URL/);
+  assert.deepEqual(action, ['copy-invite', 'current-club']);
 });
 
 test('hosted developer settings display trusted connection and disable editing', () => {

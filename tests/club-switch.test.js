@@ -31,6 +31,8 @@ function harness() {
     },
     onlineKoshienContextVersion: 0,
     onlineKoshienCatalogSequence: 0,
+    createOnlineWorkspaceState: () => ({ event: { id: "" }, events: [], connection: {} }),
+    resetKoshienStartRoundDraft() {},
     onlineLeagueId: clubs[0].league_id,
     onlineKoshienEventId: "event-1",
     loadedKoshienOnlineEventId: "event-1",
@@ -88,7 +90,7 @@ test("multi-club members see the active club and a switch action", () => {
   assert.match(markup, /data-club-league-id="club-2" >切り替える/);
 });
 
-test("switching persists an owned membership and reloads without refreshing old state", async () => {
+test("switching persists an owned membership and clears the previous view before reload", async () => {
   const h = harness();
 
   await h.context.handleClubPathwayAction(h.button("club-2"));
@@ -100,11 +102,11 @@ test("switching persists an owned membership and reloads without refreshing old 
   assert.equal(h.savedConfigs[0].activeLeagueId, "club-2");
   assert.equal(h.savedConfigs[0].inviteCode, "");
   assert.equal(h.context.state.connection.leagueId, "");
-  assert.equal(JSON.parse(h.storage.get("yoso-league-state-v1:online:user-1:club-1")).leagueName, "甲子園部");
-  assert.equal(JSON.parse(h.storage.get("yoso-league-state-v1")).leagueName, "新しいクラブ");
+  assert.equal(h.storage.size, 0);
+  assert.equal(h.context.state.event.id, "");
   assert.equal(h.reloads(), 1);
   assert.equal(h.refreshes(), 0);
-  assert.equal(h.renders(), 0);
+  assert.equal(h.renders(), 1);
 });
 
 test("a forged club id is rejected without persistence or reload", async () => {
@@ -119,7 +121,7 @@ test("a forged club id is rejected without persistence or reload", async () => {
   assert.match(h.context.clubPathwayState.message, /切り替え先のクラブを確認できません/);
 });
 
-test("switching restores only the target club's staged local workspace", async () => {
+test("switching leaves shared and per-club legacy workspaces intact without importing them", async () => {
   const h = harness();
   h.storage.set("yoso-league-state-v1:online:user-1:club-2", JSON.stringify({
     leagueName: "格闘技部の保存状態",
@@ -127,20 +129,24 @@ test("switching restores only the target club's staged local workspace", async (
     activeEventId: "fight-1",
   }));
 
+  h.storage.set("yoso-league-state-v1", "local data");
+  h.storage.set("yoso-league-state-v1:online:user-1:club-1", "prior data");
+  const original = new Map(h.storage);
   await h.context.handleClubPathwayAction(h.button("club-2"));
-
-  const restored = JSON.parse(h.storage.get("yoso-league-state-v1"));
-  assert.equal(restored.leagueName, "格闘技部の保存状態");
-  assert.equal(restored.activeEventId, "fight-1");
+  assert.deepEqual(h.storage, original);
+  assert.equal(h.context.state.leagueName, "格闘技部");
+  assert.equal(h.context.state.events.length, 0);
+  assert.equal(h.reloads(), 1);
 });
 
 test("storage failure aborts the switch before changing active club", async () => {
   const h = harness();
-  h.context.localStorage.setItem = () => { throw new Error("quota"); };
+  h.context.window.YosoSupabase.saveConfig = () => { throw new Error("quota"); };
 
   await h.context.handleClubPathwayAction(h.button("club-2"));
 
   assert.equal(h.context.onlineLeagueId, "club-1");
+  assert.equal(h.context.state.leagueName, "甲子園部");
   assert.equal(h.savedConfigs.length, 0);
   assert.equal(h.reloads(), 0);
   assert.equal(h.context.clubPathwayState.messageKind, "error");
@@ -184,5 +190,5 @@ test("club switch assets use fresh production cache keys", () => {
 
   assert.match(index, /styles\.css\?v=20261217-home-wrap/);
   assert.match(index, /js\/data-service\.js\?v=20261221-club-review/);
-  assert.match(index, /app\.js\?v=20261221-club-access/);
+  assert.match(index, /app\.js\?v=20261221-workspace/);
 });
