@@ -1,0 +1,37 @@
+{
+  "format": 1,
+  "pr": 60,
+  "review_only": true,
+  "source_commit": "46a489c19aef1096196b277a09866c9e641232db",
+  "depends_on": [
+    62,
+    58
+  ],
+  "db_apply_order": [
+    {
+      "path": "prototypes/ranking-v1/save-visibility.sql",
+      "blob": "0c6a61e8711949004139bed8f93513d647f6f3c4"
+    },
+    {
+      "path": "prototypes/ranking-v1/finalize.sql",
+      "blob": "d21058dd7f758430f19028bfcf12de1eedbf2f35"
+    },
+    {
+      "path": "prototypes/ranking-v1/membership-integrity.sql",
+      "blob": "03a30a2871bef867090840aa573567cd4fd5b4b4"
+    },
+    {
+      "path": "prototypes/ranking-v1/api.sql",
+      "blob": "f377014bd0d15049c3bd5fc4603ed560b868ab18"
+    },
+    {
+      "path": "prototypes/ranking-v1/management.sql",
+      "blob": "668428e90d3d315247c1ce6f2aa6544881af147d"
+    }
+  ],
+  "preflight": {
+    "path": "prototypes/ranking-v1/preflight.sql",
+    "blob": "9f6c8b07fc52f7ca298f17efc6f677aa125779ed"
+  },
+  "release_enabled": false
+}

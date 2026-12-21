@@ -37,6 +37,8 @@ function harness({ clubs, requests }) {
     Date,
     document: { visibilityState: "visible" },
     clubPathwayState: pathway,
+    onlineLeagueId: "",
+    onlineAuthUser: { id: userId, role: "member", clubRole: "member" },
     window: {
       YosoDataService: {
         league: {
@@ -48,7 +50,6 @@ function harness({ clubs, requests }) {
     currentAuthUser: () => userId ? { id: userId } : null,
     isSupabaseAuthEnabled: () => true,
     activeClubRecord: () => selectedClub,
-    onlineLeagueId: "",
     saveActiveClub: (club) => { selectedClub = club; },
     loadKoshienOnlineState: async () => { loads += 1; return { ok: true }; },
     render: () => { renders += 1; },

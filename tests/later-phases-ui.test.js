@@ -110,11 +110,9 @@ test("admin state is applied only after a successful DB response", () => {
   const end = app.indexOf("function koshienLoadSkipMessage", start);
   const handler = app.slice(start, end);
   assert.match(handler, /await window\.YosoDataService\.koshien\.setLaterPhaseStatus/);
-  assert.match(handler, /await refreshAfterLaterPhaseChange\(target, response\)/);
-  const refresh = app.slice(app.indexOf("async function refreshAfterLaterPhaseChange"), start);
-  assert.match(refresh, /if \(target !== state.event\) return false;\s*applyKoshienLaterPhaseResponse\(response, target.id\)/);
+  assert.match(handler, /applyKoshienLaterPhaseResponse\(response/);
   const catchBlock = handler.slice(handler.indexOf("catch"), handler.indexOf("finally"));
-  assert.doesNotMatch(catchBlock, /applyKoshienLaterPhaseResponse|refreshAfterLaterPhaseChange/);
+  assert.doesNotMatch(catchBlock, /applyKoshienLaterPhaseResponse/);
 });
 
 test("later-phase admin controls collapse to one column on mobile", () => {

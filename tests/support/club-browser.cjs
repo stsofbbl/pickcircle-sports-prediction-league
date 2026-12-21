@@ -11,7 +11,7 @@ const id = (n) => "00000000-0000-0000-0000-" + String(n).padStart(12, "0");
 const clubId = id(10);
 
 // Runs inside the fixture page, after data-service.js and before app.js.
-function installScenario({ user, owner, approve, loseResponse, width, clubName }) {
+function installScenario({ user, owner, approve, loseResponse, width, clubName, scoped, archived, uncertain, reconciled }) {
   const errors = [];
   window.addEventListener("error", (e) => errors.push(e.message));
   window.addEventListener("unhandledrejection", (e) => errors.push(String(e.reason)));
@@ -22,7 +22,7 @@ function installScenario({ user, owner, approve, loseResponse, width, clubName }
     if (!response.ok) throw Error("fixture failed: " + name);
     return response.json();
   }
-  window.YosoSupabase = { hasConfig: () => true, config: () => ({}), saveConfig() {}, client: () => ({ rpc: send }) };
+  window.YosoSupabase = { hasConfig: () => true, config: () => ({}), client: () => ({ rpc: send }) };
   window.YosoDataService.auth = { currentUser: async () => user };
 
   const button = (action) => document.querySelector('#settings [data-club-action="' + action + '"]:not(:disabled)');
@@ -63,9 +63,24 @@ function installScenario({ user, owner, approve, loseResponse, width, clubName }
       if (owner) {
         await waitFor(() => button("review"), "pending request");
         checkPanel("review");
+        if (scoped) {
+          const panel = document.querySelector("#settings [data-club-pathway-host]");
+          const [row] = clubPathwayState.pendingRequests;
+          check(row.reviewable === !archived && !("requester_id" in row), "unexpected review contract");
+          check(!document.body.innerHTML.includes(row.review_key), "review key in markup");
+          check(!!panel.querySelector('[data-club-approve="true"]') === !archived, "approval visibility");
+          check(panel.innerText.includes("承認不可") === archived, "archived account status");
+        }
         press(document.querySelector('#settings [data-club-approve="' + approve + '"]'));
         await waitFor(() => !clubPathwayState.busy && !button("review"), "review completion");
-        check(clubPathwayState.message.includes(approve ? "承認しました" : "拒否しました"), "review outcome");
+        if (uncertain) {
+          const expected = reconciled ? (approve ? "現在の審査記録は承認です" : "現在の審査記録は拒否です") : "審査結果を確認できません";
+          check(document.querySelector("#settings").innerText.includes(expected), "missing review guidance");
+          check(!/承認しました|拒否しました/.test(clubPathwayState.message), "uncertain write claimed as successful");
+          check(!document.body.innerText.includes("internal-detail"), "raw error displayed");
+        } else {
+          check(clubPathwayState.message.includes(approve ? "承認しました" : "拒否しました"), "review outcome");
+        }
       } else {
         await waitFor(() => button("lookup-invite"), "invitation");
         check(!button("request"), "unconfirmed invitation");
@@ -109,8 +124,7 @@ function installScenario({ user, owner, approve, loseResponse, width, clubName }
   });
 }
 
-async function browse(chrome, scenario, rpc, install = installScenario) {
-  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yoso-decision-"));
+function clubAppRoutes(scenario, setup) {
   const routes = new Map();
   const index = read("index.html");
   const { width } = scenario;
@@ -120,10 +134,26 @@ async function browse(chrome, scenario, rpc, install = installScenario) {
   routes.set("/club", index);
   for (const [, file] of index.matchAll(/<script src="\.\/((?:js\/)?[\w-]+\.js)(?:\?[^"]*)?"/g)) {
     let script = file.endsWith("config.js") ? "" : read(file);
-    if (file === "js/data-service.js") script += "\n;(" + install.toString() + ")(" + JSON.stringify(scenario) + ");";
+    if (file === "js/data-service.js") {
+      if (scenario.scoped) {
+        assert.ok(script.includes("const scopedReviews = false;"));
+        script = script.replace("const scopedReviews = false;", "const scopedReviews = true;");
+      }
+      script += "\n;" + setup;
+    }
     routes.set("/" + file, script);
   }
   routes.set("/styles.css", read("styles.css"));
+  return routes;
+}
+
+async function browse(chrome, scenario, rpc, install = installScenario) {
+  const setup = "(" + install.toString() + ")(" + JSON.stringify(scenario) + ");";
+  return browseFixture(chrome, scenario, rpc, clubAppRoutes(scenario, setup));
+}
+
+async function browseFixture(chrome, scenario, rpc, routes) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yoso-decision-"));
   const { promise, resolve, reject } = Promise.withResolvers();
   const server = http.createServer(async (req, res) => {
     try {
@@ -230,4 +260,4 @@ async function verifyClubDecision({ chrome, sql, approve, loseResponse, width })
   assert.ok(reviewed);
 }
 
-module.exports = { browse, verifyClubDecision };
+module.exports = { verifyClubDecision, browse, browseFixture, clubAppRoutes };
