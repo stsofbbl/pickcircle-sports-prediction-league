@@ -489,3 +489,146 @@ test("a list started before the review error cannot restore a stale button", asy
   assert.equal(await c.refreshClubPathwayData(), true);
   assert.match(h.markup(), /data-club-request-id="r1"/);
 });
+
+test("review refresh hides internal details and retires controls on any failed list", async () => {
+  for (const method of ["listMyClubs", "listMyJoinRequests", "listPendingJoinRequests", "malformed"]) {
+    const h = reviewHarness(null);
+    const league = h.context.window.YosoDataService.league;
+    if (method === "malformed") league.listPendingJoinRequests = async () => ({});
+    else league[method] = async () => { throw Error("internal-fixture-detail"); };
+    assert.equal(await h.context.refreshClubPathwayData(), false);
+    assert.equal(h.context.clubPathwayState.pendingRequests.length, 0);
+    assert.match(h.context.clubPathwayState.message, /再読み込み/);
+    assert.doesNotMatch(h.markup(), /internal-fixture-detail|pending\.map|data-club-action="review"/);
+  }
+});
+
+test("a superseded review list cannot restore admin access or clear the latest queue", async () => {
+  for (const late of ["membership", "pending", "error"]) {
+    const h = reviewHarness(null);
+    const c = h.context;
+    const league = c.window.YosoDataService.league;
+    const [old] = c.clubPathwayState.pendingRequests;
+    const fresh = { ...old, request_id: "r2", requester_id: "p2" };
+    const delayed = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const method = late === "membership" ? "listMyClubs" : "listPendingJoinRequests";
+    league[method] = () => {
+      started.resolve();
+      return delayed.promise;
+    };
+    const earlier = c.refreshClubPathwayData();
+    await started.promise;
+    league.listMyClubs = async () => [late === "membership" ? { ...h.club, membership_role: "member" } : h.club];
+    league.listPendingJoinRequests = async () => [fresh];
+    assert.equal(await c.refreshClubPathwayData(), true);
+    if (late === "error") delayed.reject(Error("internal-fixture-detail"));
+    else delayed.resolve(late === "membership" ? [h.club] : [old]);
+    assert.equal(await earlier, false);
+    assert.equal(c.clubPathwayState.message, "");
+    assert.doesNotMatch(h.markup(), /data-club-request-id="r1"/);
+    if (late === "membership") assert.equal(c.activeClubRecord().membership_role, "member");
+    else assert.match(h.markup(), /data-club-request-id="r2"/);
+  }
+});
+
+test("a review receipt after loss of administrator rights does not announce the decision", async () => {
+  const h = reviewHarness(null);
+  const c = h.context;
+  const league = c.window.YosoDataService.league;
+  const [row] = c.clubPathwayState.pendingRequests;
+  league.listMyClubs = async () => [{ ...h.club, membership_role: "member" }];
+  league.reviewJoinRequest = async () => {
+    await c.refreshClubPathwayData();
+    return { ...row, request_status: "approved" };
+  };
+  await h.review(true);
+  assert.equal(c.activeClubRecord().membership_role, "member");
+  assert.doesNotMatch(h.markup(), /承認しました|data-club-action="review"/);
+});
+
+test("incomplete, conflicting or cross-club pending rows leave no review buttons", async () => {
+  const row = { request_id: "r1", requester_id: "p1" };
+  for (const invalid of [null, {}, { ...row, request_id: " " }, { ...row, requester_id: "" },
+    { ...row, requester_id: "p2" }, { ...row, request_id: "r2", league_id: "club-2" }]) {
+    const h = reviewHarness(null);
+    h.context.window.YosoDataService.league.listPendingJoinRequests = async () => [row, invalid];
+    assert.equal(await h.context.refreshClubPathwayData(), false);
+    assert.match(h.markup(), /再読み込み/);
+    assert.doesNotMatch(h.markup(), /data-club-action="review"/);
+  }
+});
+
+test("a late list for the previous club cannot clear the current club or replace its feedback", async () => {
+  for (const earlySwitch of [true, false]) {
+    const h = reviewHarness(null);
+    const c = h.context;
+    const state = c.clubPathwayState;
+    const second = { ...h.club, league_id: "club-2" };
+    state.myClubs.push(second);
+    const league = c.window.YosoDataService.league;
+    const started = Promise.withResolvers();
+    const delayed = Promise.withResolvers();
+    league.listMyClubs = async () => [h.club, second];
+    league[earlySwitch ? "listMyClubs" : "listPendingJoinRequests"] = () => {
+      started.resolve();
+      return delayed.promise;
+    };
+    const refresh = c.refreshClubPathwayData();
+    await started.promise;
+    c.onlineLeagueId = second.league_id;
+    state.pendingRequests = [{ league_id: second.league_id, request_id: "r2", requester_id: "p2" }];
+    state.message = "new club";
+    if (earlySwitch) delayed.resolve([h.club]);
+    else delayed.reject(Error("offline"));
+    assert.equal(await refresh, false);
+    assert.equal(state.message, "new club");
+    assert.match(h.markup(), /data-club-request-id="r2"/);
+  }
+});
+
+function resumeReviewHarness() {
+  const h = reviewHarness(null);
+  const c = h.context;
+  const state = c.clubPathwayState;
+  state.myRequests = [{ request_id: "out", request_status: "pending", league_id: "other" }];
+  Object.assign(c, { document: { visibilityState: "visible" }, clubMembershipResumeRefresh: null,
+    lastClubMembershipResumeRefreshUserId: "", lastClubMembershipResumeRefreshAt: 0 });
+  const league = c.window.YosoDataService.league;
+  league.listMyJoinRequests = async () => [...state.myRequests];
+  return { club: h.club, c, state, league };
+}
+
+test("a late resume cannot switch back to the previous club", async () => {
+  const { club, c, state, league } = resumeReviewHarness();
+  const delayed = Promise.withResolvers();
+  league.listMyClubs = () => delayed.promise;
+  const earlier = c.refreshPendingClubMembershipOnResume();
+  state.myClubs.push({ ...club, league_id: "club-2" });
+  c.onlineLeagueId = "club-2";
+  delayed.resolve([club]);
+  assert.equal(await earlier, false);
+  assert.equal(c.activeClubRecord().league_id, "club-2");
+});
+
+test("a resume membership check and a full refresh respect the newer revocation", async () => {
+  for (const resumeFirst of [false, true]) for (const oldFinishesFirst of [false, true]) {
+    const { club, c, state, league } = resumeReviewHarness();
+    const delayed = Promise.withResolvers();
+    league.listMyClubs = () => delayed.promise;
+    const earlier = resumeFirst ? c.refreshPendingClubMembershipOnResume() : c.refreshClubPathwayData();
+    const latest = Promise.withResolvers();
+    league.listMyClubs = () => latest.promise;
+    const newer = resumeFirst ? c.refreshClubPathwayData() : c.refreshPendingClubMembershipOnResume();
+    const finishOld = async () => {
+      delayed.resolve([club]);
+      assert.equal(await earlier, false);
+    };
+    if (oldFinishesFirst) await finishOld();
+    latest.resolve([{ ...club, membership_role: "member" }]);
+    assert.equal(await newer, true);
+    if (!oldFinishesFirst) await finishOld();
+    assert.equal(c.activeClubRecord().membership_role, "member");
+    assert.equal(state.pendingRequests.length, 0);
+  }
+});

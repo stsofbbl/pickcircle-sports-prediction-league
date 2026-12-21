@@ -184,5 +184,5 @@ test("club switch assets use fresh production cache keys", () => {
 
   assert.match(index, /styles\.css\?v=20261217-home-wrap/);
   assert.match(index, /js\/data-service\.js\?v=20261221-club-review/);
-  assert.match(index, /app\.js\?v=20261221-club-review/);
+  assert.match(index, /app\.js\?v=20261221-club-list/);
 });

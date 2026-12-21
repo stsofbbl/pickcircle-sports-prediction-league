@@ -2853,12 +2853,17 @@ function clubPathwayMessageMarkup() {
   return `<p class="auth-message ${clubPathwayState.messageKind === "error" ? "is-error" : ""}" role="status">${escapeHtml(clubPathwayState.message)}</p>`;
 }
 
-function activeClubReviews() {
+function activeReviewClub() {
   const club = activeClubRecord();
   const viewerId = currentAuthUser()?.id;
   if (!viewerId || clubPathwayState.myClubsViewerId !== viewerId || !club?.league_id
-      || !["owner", "co_owner", "admin"].includes(club.membership_role)) return [];
-  return clubPathwayState.pendingRequests.filter((request) => request.league_id === club.league_id);
+      || !canReviewClubRequests(club)) return null;
+  return club;
+}
+
+function activeClubReviews() {
+  const club = activeReviewClub();
+  return club ? clubPathwayState.pendingRequests.filter(request => request.league_id === club.league_id) : [];
 }
 
 function renderClubRequestBadge() {
@@ -3087,9 +3092,12 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
     return false;
   }
   const pathway = clubPathwayState;
+  const request = {};
+  let selectedLeagueId = onlineLeagueId;
   const reviewVersion = pathway.reviewVersion;
-  const refreshCurrent = () => clubPathwayState === pathway && String(currentAuthUser()?.id || "") === userId
-    && pathway.reviewVersion === reviewVersion;
+  pathway.refreshRequest = request;
+  const refreshCurrent = () => clubPathwayState === pathway && pathway.refreshRequest === request
+    && selectedLeagueId === onlineLeagueId && String(currentAuthUser()?.id || "") === userId;
   try {
     const league = window.YosoDataService?.league;
     const clubs = await league?.listMyClubs?.();
@@ -3097,31 +3105,36 @@ async function refreshClubPathwayData({ renderAfter = true } = {}) {
     if (!validClubMemberships(clubs)) {
       throw new Error("所属クラブを確認できませんでした。");
     }
-    const previousReviews = activeClubReviews();
+    const previousReviews = pathway.busy ? activeClubReviews() : [];
     pathway.myClubs = clubs;
     pathway.myClubsViewerId = userId;
     const requestedClub = activeClubRecord() || clubs[0];
-    if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
+    if (!activeClubRecord() && requestedClub?.league_id) {
+      saveActiveClub(requestedClub);
+      selectedLeagueId = onlineLeagueId;
+    }
     const activeClub = activeClubRecord();
-    // Keep unrelated rows during a decision, only for the same viewer and club.
-    pathway.pendingRequests = pathway.busy && ["owner", "co_owner", "admin"].includes(activeClub?.membership_role)
-      ? previousReviews.filter(row => row.league_id === activeClub.league_id) : [];
+    const reviewClub = activeReviewClub();
+    // A verified loss of access still matters if a decision overtook this list.
+    if (!reviewClub) pathway.pendingRequests = [];
+    if (pathway.reviewVersion !== reviewVersion) return false;
+    pathway.pendingRequests = reviewClub
+      ? previousReviews.filter(row => row.league_id === reviewClub.league_id) : [];
     const [requests, pending] = await Promise.all([
       league?.listMyJoinRequests?.() || [],
-      activeClub && ["owner", "co_owner", "admin"].includes(activeClub.membership_role)
-        ? league?.listPendingJoinRequests?.({ leagueId: activeClub.league_id }) || []
-        : [],
+      reviewClub ? league?.listPendingJoinRequests?.({ leagueId: reviewClub.league_id }) || [] : [],
     ]);
-    if (!refreshCurrent() || activeClub?.league_id !== activeClubRecord()?.league_id) return false;
-    if (!validClubRequestHistory(requests)) {
-      throw new Error("申請履歴を確認できませんでした。");
+    if (!refreshCurrent() || pathway.reviewVersion !== reviewVersion
+        || activeClub?.league_id !== activeClubRecord()?.league_id) return false;
+    if (!validClubRequestHistory(requests) || !validPendingClubReviews(pending, activeClub?.league_id)) {
+      throw new Error("申請一覧を確認できませんでした。");
     }
     pathway.myRequests = requests;
     pathway.pendingRequests = pending.map((request) => ({ ...request, league_id: activeClub.league_id }));
-  } catch (error) {
-    if (!refreshCurrent()) return false;
+  } catch {
+    if (!refreshCurrent() || pathway.reviewVersion !== reviewVersion) return false;
     pathway.pendingRequests = [];
-    clubPathwayState.message = error?.message || "クラブ情報を取得できませんでした。";
+    clubPathwayState.message = "クラブ情報を取得できませんでした。再読み込みしてください。";
     clubPathwayState.messageKind = "error";
     if (renderAfter) renderClubPathways();
     return false;
@@ -3169,6 +3182,21 @@ function validClubMemberships(clubs) {
   return Array.isArray(clubs) && clubs.every((club) => Boolean(club?.league_id));
 }
 
+function canReviewClubRequests(club) {
+  return ["owner", "co_owner", "admin"].includes(club?.membership_role);
+}
+
+function validPendingClubReviews(rows, leagueId) {
+  const seen = new Set();
+  return Array.isArray(rows) && rows.every(row => {
+    if (typeof row?.request_id !== "string" || !row.request_id.trim() || seen.has(row.request_id)
+        || typeof row.requester_id !== "string" || !row.requester_id.trim()
+        || (row.league_id !== undefined && row.league_id !== leagueId)) return false;
+    seen.add(row.request_id);
+    return true;
+  });
+}
+
 function validClubRequestHistory(requests) {
   return Array.isArray(requests) && requests.every((row) => row?.league_id
     && typeof row.request_id === "string" && row.request_id.trim()
@@ -3190,8 +3218,11 @@ async function refreshPendingClubMembershipOnResume() {
   const pathway = clubPathwayState;
   const previous = pathway.myRequests;
   const hadActiveClub = Boolean(activeClubRecord());
-  const refreshCurrent = () => clubPathwayState === pathway
-    && String(currentAuthUser()?.id || "") === userId;
+  const refreshRequest = {};
+  pathway.refreshRequest = refreshRequest;
+  let selectedClubId = activeClubRecord()?.league_id;
+  const refreshCurrent = () => clubPathwayState === pathway && pathway.refreshRequest === refreshRequest
+    && selectedClubId === activeClubRecord()?.league_id && String(currentAuthUser()?.id || "") === userId;
   lastClubMembershipResumeRefreshAt = now;
   lastClubMembershipResumeRefreshUserId = userId;
 
@@ -3213,9 +3244,11 @@ async function refreshPendingClubMembershipOnResume() {
       pathway.myRequests = requests;
       const requestedClub = activeClubRecord() || clubs[0];
       if (!activeClubRecord() && requestedClub?.league_id) saveActiveClub(requestedClub);
+      selectedClubId = activeClubRecord()?.league_id;
       if (!refreshCurrent()) return false;
 
       const activeClub = activeClubRecord();
+      if (!canReviewClubRequests(activeClub)) pathway.pendingRequests = [];
       const joinedFirstClub = !hadActiveClub && Boolean(activeClub);
       if (joinedFirstClub) {
         await loadKoshienOnlineState({ force: true });
@@ -3393,7 +3426,7 @@ async function handleClubPathwayAction(button) {
         // The decision may have committed before the response was lost.
         result = null;
       }
-      if (!isCurrent() || activeClubRecord()?.league_id !== club.league_id) return;
+      if (!isCurrent() || activeReviewClub()?.league_id !== club.league_id) return;
       // Lists started before this decision may still contain the old action.
       pathway.reviewVersion = (pathway.reviewVersion || 0) + 1;
       // A concurrent refresh may have replaced the row object.
