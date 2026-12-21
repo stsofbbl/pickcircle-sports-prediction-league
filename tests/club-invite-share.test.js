@@ -17,6 +17,10 @@ function harness({ role = "owner", code = "ABCDEF", share, canShare, copy, userI
   let user = userId ? { id: userId, clubRole: role } : null;
   const context = {
     URL, URLSearchParams, console,
+    createOnlineWorkspaceState: () => ({ event: { id: "" }, events: [], connection: {} }),
+    resetKoshienStartRoundDraft() {},
+    onlineKoshienCatalogSequence: 0,
+    onlineKoshienContextVersion: 0,
     onlineLeagueId: club.league_id,
     clubPathwayState: {
       mode: "", busy: false, message: "", messageKind: "", searchQuery: "", inviteCode: "",

@@ -22,7 +22,7 @@ function installScenario({ user, owner, approve, loseResponse, width, clubName }
     if (!response.ok) throw Error("fixture failed: " + name);
     return response.json();
   }
-  window.YosoSupabase = { hasConfig: () => true, config: () => ({}), client: () => ({ rpc: send }) };
+  window.YosoSupabase = { hasConfig: () => true, config: () => ({}), saveConfig() {}, client: () => ({ rpc: send }) };
   window.YosoDataService.auth = { currentUser: async () => user };
 
   const button = (action) => document.querySelector('#settings [data-club-action="' + action + '"]:not(:disabled)');
@@ -109,7 +109,7 @@ function installScenario({ user, owner, approve, loseResponse, width, clubName }
   });
 }
 
-async function browse(chrome, scenario, rpc) {
+async function browse(chrome, scenario, rpc, install = installScenario) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "yoso-decision-"));
   const routes = new Map();
   const index = read("index.html");
@@ -120,7 +120,7 @@ async function browse(chrome, scenario, rpc) {
   routes.set("/club", index);
   for (const [, file] of index.matchAll(/<script src="\.\/((?:js\/)?[\w-]+\.js)(?:\?[^"]*)?"/g)) {
     let script = file.endsWith("config.js") ? "" : read(file);
-    if (file === "js/data-service.js") script += "\n;(" + installScenario.toString() + ")(" + JSON.stringify(scenario) + ");";
+    if (file === "js/data-service.js") script += "\n;(" + install.toString() + ")(" + JSON.stringify(scenario) + ");";
     routes.set("/" + file, script);
   }
   routes.set("/styles.css", read("styles.css"));
@@ -230,4 +230,4 @@ async function verifyClubDecision({ chrome, sql, approve, loseResponse, width })
   assert.ok(reviewed);
 }
 
-module.exports = { verifyClubDecision };
+module.exports = { browse, verifyClubDecision };

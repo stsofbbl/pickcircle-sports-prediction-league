@@ -25,7 +25,9 @@ function createSyncHarness({ loadedEventId = "", loadSnapshot, refreshError = nu
     koshienHasScorableResults: () => false,
     koshienScoreRows: () => [],
     normalizeConnectionSettings: (value) => value,
-    saveLocalStateOnly() {},
+    onlineWorkspaceMode: true,
+    els: {},
+    renderAuthState() {},
     renderConnectionSettings() {},
     refreshKoshienPhase2DraftState: async () => {
       if (refreshError) throw refreshError;
@@ -83,6 +85,8 @@ function createSyncHarness({ loadedEventId = "", loadSnapshot, refreshError = nu
     clubPathwayState: {},
     onlineKoshienCatalogSequence: 0,
     onlineKoshienContextVersion: 0,
+    createOnlineWorkspaceState: () => ({ event: { id: "" }, events: [], connection: {} }),
+    resetKoshienStartRoundDraft() {},
     onlineLeagueId: "league-id",
     onlineKoshienEventId: "event-id",
     loadedKoshienOnlineEventId: loadedEventId,

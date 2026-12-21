@@ -34,6 +34,8 @@ function harness({ listMyClubs, listMyJoinRequests }) {
     },
     onlineKoshienContextVersion: 0,
     onlineKoshienCatalogSequence: 0,
+    createOnlineWorkspaceState: () => ({ event: { id: "" }, events: [], connection: {} }),
+    resetKoshienStartRoundDraft() {},
     onlineLeagueId: "",
     onlineKoshienEventId: "",
     loadedKoshienOnlineEventId: "",
