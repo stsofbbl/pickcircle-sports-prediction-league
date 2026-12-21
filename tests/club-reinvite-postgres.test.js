@@ -590,7 +590,12 @@ test("legacy and scoped reviews serialize opposing decisions in both orders", as
 function reviewSnapshot(sql) {
   return sql(`SELECT jsonb_agg(to_jsonb(r) ORDER BY id) FROM public.league_join_requests r;
     SELECT jsonb_agg(to_jsonb(k) ORDER BY request_id) FROM reinvite.review_keys k;
-    SELECT jsonb_agg(to_jsonb(m) ORDER BY league_id,user_id) FROM public.league_members m;`);
+    SELECT jsonb_agg(to_jsonb(m) ORDER BY league_id,user_id) FROM public.league_members m;
+    SELECT jsonb_agg(jsonb_build_array(r.id, p.id IS NOT NULL, a.id IS NOT NULL) ORDER BY r.id)
+      FROM public.league_join_requests r
+      LEFT JOIN reinvite.recipients p ON p.id=r.requester_id
+      LEFT JOIN auth.users a ON a.id=r.requester_id
+      WHERE r.status='pending';`);
 }
 
 const restartReviews = `REVOKE EXECUTE ON FUNCTION public.list_pending_club_join_requests(uuid) FROM PUBLIC,anon,authenticated;
@@ -649,17 +654,19 @@ test("offline restore rejects stale history and retires both old review paths be
   assert.equal(reviewSnapshot(db), original);
 });
 
-// These grants cover only the four application entry points in this fixture.
+// These grants cover only the five entry points exercised by this fixture.
 // Commit their removal independently so a lock timeout cannot reopen writes.
 const pauseApplications = `REVOKE EXECUTE ON FUNCTION public.request_club_join(uuid),
-  reinvite.accept(uuid),public.review_club_join_request(uuid,boolean),
+  reinvite.accept(uuid),public.remove_club_member(uuid,uuid),public.review_club_join_request(uuid,boolean),
   public.decide_club_request(uuid,uuid,uuid,boolean) FROM PUBLIC,anon,authenticated;`;
-const lockApplications = "LOCK TABLE public.league_join_requests, reinvite.review_keys, public.league_members IN EXCLUSIVE MODE";
+// Disposable fixture only. No managed Auth tables are accessed by this test.
+const lockApplications = `LOCK TABLE public.league_join_requests, reinvite.review_keys,
+  public.league_members, public.profiles, auth.users IN EXCLUSIVE MODE`;
 
 function assertOtherPathsPaused(db, card) {
   expectFailure(db, owner, review(card.request_id, false));
   expectFailure(db, visitor, request);
-  for (const rpc of ["public.request_club_join(uuid)", "reinvite.accept(uuid)"]) {
+  for (const rpc of ["public.request_club_join(uuid)", "reinvite.accept(uuid)", "public.remove_club_member(uuid,uuid)"]) {
     assert.equal(db(`SELECT has_function_privilege('authenticated','${rpc}','EXECUTE');`), "f", rpc);
   }
 }
@@ -692,15 +699,19 @@ async function backupWithQueuedReview(source, card, pendingCard, scoped, commit)
     assert.match(await reviewer.done, /approved/);
     await wait("application_name='drain' AND state='idle in transaction'");
     // EXCLUSIVE still permits the separate pg_dump connection to read.
+    db(`BEGIN; SET LOCAL lock_timeout='100ms';
+      ${failingStatement(`DELETE FROM auth.users WHERE id='${visitor}'`, "55P03")}; ROLLBACK;`);
     const expected = reviewSnapshot(db);
+    const rights = functionAccess(db);
     const dump = source.backup();
     assert.equal(db(`SELECT count(*) FROM pg_locks l JOIN pg_stat_activity a ON l.pid=a.pid
       WHERE a.datname=current_database() AND a.application_name='drain' AND l.granted
         AND l.mode='ExclusiveLock' AND l.locktype='relation' AND l.relation IN
-        ('public.league_join_requests'::regclass,'reinvite.review_keys'::regclass,'public.league_members'::regclass);`), "3");
+        ('public.league_join_requests'::regclass,'reinvite.review_keys'::regclass,'public.league_members'::regclass,
+          'public.profiles'::regclass,'auth.users'::regclass);`), "5");
     gate.input.end("COMMIT;\n");
     await done;
-    return { dump, expected };
+    return { dump, expected, rights };
   } finally {
     for (const { input } of sessions) if (!input.writableEnded) input.end("ROLLBACK;\n");
     await Promise.allSettled([done, ...sessions.map(session => session.done)]);
@@ -747,6 +758,15 @@ function restoreReviewCopy(t, source, dump, expected) {
   return copy;
 }
 
+// The source and copy are quiescent fixtures here, not a cross-cluster transaction.
+function resumeReviewCopy(source, copy, expected, rights) {
+  if (reviewSnapshot(source) !== expected || reviewSnapshot(copy) !== expected) {
+    throw Error("review snapshot differs");
+  }
+  if (functionAccess(source) !== rights || functionAccess(copy) !== rights) throw Error("review access differs");
+  copy("BEGIN;" + restartReviews + "COMMIT;");
+}
+
 test("restore waits for reviews already queued when applications pause", async t => {
   if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
   for (const scoped of [false, true]) for (const commit of [true, false]) {
@@ -763,7 +783,7 @@ test("restore waits for reviews already queued when applications pause", async t
       const card = cards.find(row => row.request_id === key);
       const pendingCard = cards.find(row => row.request_id === other);
       const before = reviewSnapshot(db);
-      const { dump, expected } = await backupWithQueuedReview(source, card, pendingCard, scoped, commit);
+      const { dump, expected, rights } = await backupWithQueuedReview(source, card, pendingCard, scoped, commit);
       assert.equal(expected === before, !commit);
       const copy = restoreReviewCopy(child, source, dump, expected);
       assert.equal(actor(copy, member, history), key + (commit ? ":approved" : ":pending"));
@@ -773,7 +793,7 @@ test("restore waits for reviews already queued when applications pause", async t
       assertPaused(copy, pendingCard);
       assert.equal(reviewSnapshot(copy), expected);
       assert.equal(functionAccess(copy), functionAccess(db));
-      copy("BEGIN;" + restartReviews + "COMMIT;");
+      resumeReviewCopy(db, copy, expected, rights);
       assertOtherPathsPaused(copy, pendingCard);
       expectFailure(copy, owner, pending);
       expectFailure(copy, owner, decide(pendingCard, false));
@@ -836,4 +856,69 @@ test("a mobile legacy review fails closed at cutover and a refreshed scoped scre
   assert.deepEqual(attempts, ["review_club_join_request", "decide_club_request"]);
   assert.equal(actor(db, member, history), key + ":approved");
   assert.equal(actor(db, member, membership), "member");
+});
+
+test("a paused restore must not re-enable a pending applicant archived after backup", t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  const cluster = disposableDatabase(t);
+  installLinkedAccounts(cluster.sql);
+  const source = cluster.createDatabase(copyName);
+  source.restore(cluster.backup());
+  const db = source.sql;
+  db("BEGIN;\n" + apply + "\nCOMMIT;");
+  actor(db, member, request);
+  const [card] = JSON.parse(actor(db, owner, queue));
+  assert.equal(card.reviewable, true);
+  db(pauseApplications);
+  const before = reviewSnapshot(db);
+  const rights = functionAccess(db);
+  const stale = source.backup();
+
+  // Synthetic Auth deletion after the backup lock has been released.
+  db(`DELETE FROM auth.users WHERE id='${member}';`);
+  const after = reviewSnapshot(db);
+  assert.notEqual(before, after);
+  assert.equal(JSON.parse(actor(db, owner, queue))[0].reviewable, false);
+  const target = disposableDatabase(t);
+  target.sql("CREATE ROLE anon NOLOGIN; CREATE ROLE authenticated NOLOGIN;");
+  const obsolete = target.createDatabase("before_archive");
+  obsolete.restore(stale);
+  assert.equal(functionAccess(obsolete.sql), functionAccess(db));
+  assert.equal(reviewSnapshot(obsolete.sql), before);
+  assert.throws(() => resumeReviewCopy(db, obsolete.sql, before, rights), /snapshot differs/);
+  assert.throws(() => resumeReviewCopy(db, obsolete.sql, after, rights), /snapshot differs/);
+  assertPaused(obsolete.sql, card);
+  assert.equal(reviewSnapshot(obsolete.sql), before);
+
+  const current = target.createDatabase("after_archive");
+  current.restore(source.backup());
+  const grant = "GRANT EXECUTE ON FUNCTION public.remove_club_member(uuid,uuid) TO authenticated;";
+  current.sql(grant);
+  assert.throws(() => resumeReviewCopy(db, current.sql, after, rights), /access differs/);
+  db(grant);
+  assert.throws(() => resumeReviewCopy(db, current.sql, after, rights), /access differs/);
+  assert.equal(reviewSnapshot(current.sql), after);
+  db(pauseApplications);
+  current.sql(pauseApplications);
+  assertPaused(current.sql, card);
+  resumeReviewCopy(db, current.sql, after, rights);
+  const [fresh] = JSON.parse(actor(current.sql, owner, queue));
+  assert.equal(fresh.reviewable, false);
+  expectFailure(current.sql, owner, decide(fresh, true));
+  assert.equal(actor(current.sql, member, membership), "");
+});
+
+test("pausing reviews also holds removal of current club members", t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  const cluster = disposableDatabase(t);
+  installLinkedAccounts(cluster.sql);
+  const db = cluster.restoreCopy(copyName);
+  db("BEGIN;\n" + apply + "\nCOMMIT;");
+  const approved = actor(db, visitor, request);
+  actor(db, owner, review(approved, true));
+  const removed = db("BEGIN;" + as(owner, remove(visitor)) + "ROLLBACK;");
+  assert.equal(JSON.parse(removed).removed, true);
+  db(pauseApplications);
+  expectFailure(db, owner, remove(visitor));
+  assert.equal(actor(db, visitor, membership), "member");
 });
