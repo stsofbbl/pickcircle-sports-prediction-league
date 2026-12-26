@@ -58,7 +58,12 @@ sudo -u postgres pg_restore -h "$socket" --exit-on-error --single-transaction -d
 catalog "$restore_db" > "$work/restore.catalog"
 data "$restore_db" > "$work/restore.data"
 gate "$restore_db" > "$work/restore.gate"
-cmp -s "$work/source.catalog" "$work/restore.catalog" || { echo 'restore catalog differs' >&2; diff -u "$work/source.catalog" "$work/restore.catalog"; exit 1; }
+catalog "$source_db" > "$work/after.catalog"
+data "$source_db" > "$work/after.data"
+gate "$source_db" > "$work/after.gate"
+cmp -s "$work/source.data" "$work/after.data" || { echo "source synthetic data changed" >&2; exit 1; }
+cmp -s "$work/source.gate" "$work/after.gate" || { echo "source candidate gate changed" >&2; exit 1; }
+node scripts/check-restore-catalog.cjs "$work/source.catalog" "$work/after.catalog" "$work/restore.catalog"
 cmp -s "$work/source.data" "$work/restore.data" || { echo 'restore synthetic data differs' >&2; exit 1; }
 cmp -s "$work/source.gate" "$work/restore.gate" || { echo 'restore candidate gate differs' >&2; exit 1; }
 # Exercise the reverse release SQL against the restored copy only.
