@@ -249,3 +249,31 @@ test("resume clears private club data after revocation even when history is offl
   assert.ok(!c.rendered.includes("OLD PRIVATE"));
  }
 });
+
+test("restoring and selecting a scoped local event never replaces its saved roster with an online roster", () => {
+  const h = harness(), c = h.ctx;
+  assert.equal(c.activateScopedLocalWorkspace({ league_id: "club-A" }), true);
+  const local = { id: "local-1", templateId: "rankingOdds", predictions: { "Former member": { picks: ["A"] } } };
+  c.scopedLocalWorkspace.ids.add(local.id);
+  c.state.events = [local];
+  c.state.event = local;
+  assert.equal(c.persist(), true);
+  c.invalidateOnlineKoshienScope({ clearWorkspace: true });
+  const cup = { id: "online", templateId: "koshien", predictions: { "Current member": {} } };
+  c.state = { events: [cup], event: cup, activeEventId: cup.id, participants: ["Current member"] };
+  c.normalizeEvent = (event, source) => {
+    assert.deepEqual(Array.from(source.participants), ["Former member"]);
+    return event;
+  };
+  assert.equal(c.activateScopedLocalWorkspace({ league_id: "club-A" }), true);
+  vm.runInContext(extract("function setActiveEvent(", "\nfunction candidateCountForCurrentEvent("), c);
+  c.setActiveEvent(local.id);
+  assert.deepEqual(Array.from(c.state.participants), ["Former member"]);
+  assert.equal(c.state.event.predictions["Former member"].picks[0], "A");
+  c.ensurePredictionForEvent = () => { throw Error("read must not add a former or new participant"); };
+  vm.runInContext(extract("function missingPredictionCountForEvent(", "\nfunction ensurePredictionForEvent("), c);
+  assert.equal(c.missingPredictionCountForEvent(c.state.event, "Current member"), 0);
+  assert.deepEqual(Object.keys(c.state.event.predictions), ["Former member"]);
+  assert.equal(c.persist(), true);
+  assert.deepEqual(Object.keys(JSON.parse(h.writes.at(-1)[1]).events[0].predictions), ["Former member"]);
+});

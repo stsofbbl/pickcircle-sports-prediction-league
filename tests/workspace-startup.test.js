@@ -1,7 +1,6 @@
 const assert = require("node:assert/strict");
-const { spawnSync } = require("node:child_process");
 const test = require("node:test");
-const { browse } = require("./support/club-browser.cjs");
+const { browse, testBrowser } = require("./support/club-browser.cjs");
 
 // Runs before app.js in a new profile with no remote credentials. Reload the
 // whole script: calling loadState after initialization masks ordering failures.
@@ -61,14 +60,6 @@ function workspaceStartup() {
       return done("startup failed");
     }
   });
-}
-
-function testBrowser(t) {
-  const chrome = process.env.CHROME_BIN || ["google-chrome", "chromium", "chromium-browser"]
-    .find(name => spawnSync(name, ["--version"]).status === 0);
-  if (!chrome && !process.env.GITHUB_ACTIONS) return t.skip("Chrome unavailable");
-  assert.ok(chrome);
-  return chrome;
 }
 
 test("two local restarts keep Koshien picks and scores and online startup isolates the same key", async t => {

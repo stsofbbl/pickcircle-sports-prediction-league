@@ -198,7 +198,7 @@ function deleteHarness() {
     } } } },
   };
   const start = appSource.indexOf('document.addEventListener("click", async (event) => {', appSource.indexOf("let onlineKoshienArchiveBusy"));
-  const end = appSource.indexOf("els.rankingTabs", start);
+  const end = appSource.indexOf("els.rankingEventSelect?.addEventListener", start);
   vm.runInNewContext(appSource.slice(start, end), ctx);
   const click = () => ctx.click({ target: { closest: (selector) =>
     selector === "[data-event-delete]" ? { dataset: { eventId: target.id } } : null } });

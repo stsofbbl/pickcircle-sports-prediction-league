@@ -159,6 +159,7 @@ function catalogUiHarness() {
   const dashboardStart=app.indexOf("function onlineKoshienCatalogView()",start);
   const settingsStart=app.indexOf("function renderOnlineKoshienCatalog()",dashboardStart);
   ctx.renderDashboard=()=>{};
+  ctx.renderRankingEventOptions=()=>{};
   vm.runInContext(app.slice(start,dashboardStart)+app.slice(settingsStart,end),ctx);
   return {ctx,queue,applied,alerts};
 }

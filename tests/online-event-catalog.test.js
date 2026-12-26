@@ -134,5 +134,18 @@ test("an event outside the current scoped catalog is rejected without a request"
 
 test("production assets expose the club catalog heading with a fresh cache key", () => {
   assert.match(index, /id="homeTournamentHeading"/);
-  assert.match(index, /app\.js\?v=20261221-scoped-workspace/);
+  assert.match(index, /app\.js\?v=20261227-ranking-lifecycle/);
+});
+
+test("stale selection errors cannot alert or clear a new selection after a context change", async () => {
+  const { context, alerts } = harness();
+  let fail;
+  context.loadKoshienOnlineState = () => new Promise((_, reject) => { fail = reject; });
+  const old = context.selectOnlineKoshienCatalogEvent("event-2");
+  context.onlineKoshienSelectionRequest = null;
+  context.onlineKoshienSelectionBusy = "event-1";
+  fail(new Error("old request"));
+  assert.equal(await old, false);
+  assert.equal(context.onlineKoshienSelectionBusy, "event-1");
+  assert.deepEqual(alerts, []);
 });

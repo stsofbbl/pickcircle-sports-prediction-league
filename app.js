@@ -262,7 +262,6 @@ const els = {
   homeParticipantName: document.querySelector("#homeParticipantName"),
   homeOpenCount: document.querySelector("#homeOpenCount"),
   homeMissingTournamentCount: document.querySelector("#homeMissingTournamentCount"),
-  homeMonthScore: document.querySelector("#homeMonthScore"),
   homeTotalScore: document.querySelector("#homeTotalScore"),
   homeReadinessPanel: document.querySelector("#homeReadinessPanel"),
   homeTournamentHeading: document.querySelector("#homeTournamentHeading"),
@@ -300,8 +299,7 @@ const els = {
   tournamentCreateControls: document.querySelectorAll("[data-tournament-create-control]"),
   newTournamentSeason: document.querySelector("#newTournamentSeason"),
   saveButton: document.querySelector("#saveButton"),
-  rankingTabs: document.querySelector("#rankingTabs"),
-  rankingFilterPanel: document.querySelector("#rankingFilterPanel"),
+  rankingEventNote: document.querySelector("#rankingEventNote"),
   rankingEventSelect: document.querySelector("#rankingEventSelect"),
   resetButton: document.querySelector("#resetButton"),
   scoreboard: document.querySelector("#scoreboard"),
@@ -365,6 +363,7 @@ let onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", trunca
 let onlineKoshienCatalogSequence = 0;
 let onlineKoshienSelectionBusy = "";
 let onlineKoshienSelectionRequest = null;
+let rankingLocalReturn = null;
 const clubInvitation = isSupabaseAuthEnabled() ? readClubInvitation(window.location.search) : null;
 const clubEntryFields = {
   mode: clubInvitation ? "join" : "",
@@ -1819,11 +1818,14 @@ function activateScopedLocalWorkspace(club) {
       || new Set(data.events.map(event => event.id)).size !== data.events.length) return false;
     const existing = new Set((state.events || []).map(event => event.id));
     if (data.events.some(event => existing.has(event.id))) return false;
-    const restored = data.events.map(event => normalizeEvent(event, state));
+    // A local event owns its saved prediction roster, not the last online roster.
+    const restored = data.events.map(event => normalizeEvent(event, {
+      ...state, participants: Object.keys(event.predictions || {}),
+    }));
     scopedLocalWorkspace = { identity, key, raw, conflict: false, ids: new Set(restored.map(event => event.id)) };
     state.events = [...(state.events || []), ...restored];
     if (!state.event?.id && restored.length) {
-      state.participants = uniqueStrings([String(currentAuthUser()?.displayName || ""), ...restored.flatMap(event => Object.keys(event.predictions || {}))]);
+      state.participants = Object.keys(restored[0].predictions || {});
       setActiveEvent(restored[0].id);
     }
     return true;
@@ -1875,6 +1877,7 @@ function invalidateOnlineKoshienScope({ clearWorkspace = false, clearIdentity = 
   if (clearWorkspace) onlineKoshienLoadState = { status: "unavailable", reason: "" };
   onlineKoshienSelectionRequest = null;
   onlineKoshienSelectionBusy = "";
+  rankingLocalReturn = null;
   pendingKoshienLoadPromise = null;
   pendingKoshienLoadScope = null;
   loadedKoshienOnlineEventId = "";
@@ -3900,7 +3903,7 @@ async function refreshOnlineKoshienCatalog({ renderAfter = true } = {}) {
   const request = ++onlineKoshienCatalogSequence;
   if (!scope || typeof window.YosoDataService?.koshien?.listEvents !== "function") {
     onlineKoshienCatalog = { scope: "", rows: [], busy: false, error: "", truncated: false };
-    if (renderAfter) { renderOnlineKoshienCatalog(); renderDashboard(); }
+    if (renderAfter) { renderOnlineKoshienCatalog(); renderDashboard(); renderRankingEventOptions(); }
     return null;
   }
   const [userId, leagueId] = JSON.parse(scope);
@@ -3911,7 +3914,7 @@ async function refreshOnlineKoshienCatalog({ renderAfter = true } = {}) {
     error: "",
     truncated: false,
   };
-  if (renderAfter) { renderOnlineKoshienCatalog(); renderDashboard(); }
+  if (renderAfter) { renderOnlineKoshienCatalog(); renderDashboard(); renderRankingEventOptions(); }
   try {
     const result = await window.YosoDataService.koshien.listEvents({ leagueId });
     if (request !== onlineKoshienCatalogSequence || onlineKoshienCatalogScope() !== scope) return null;
@@ -3926,7 +3929,7 @@ async function refreshOnlineKoshienCatalog({ renderAfter = true } = {}) {
       error: "",
       truncated: Boolean(result.truncated),
     };
-    if (renderAfter) { renderOnlineKoshienCatalog(); renderDashboard(); }
+    if (renderAfter) { renderOnlineKoshienCatalog(); renderDashboard(); renderRankingEventOptions(); }
     return result;
   } catch (error) {
     if (request !== onlineKoshienCatalogSequence || onlineKoshienCatalogScope() !== scope) return null;
@@ -3937,7 +3940,7 @@ async function refreshOnlineKoshienCatalog({ renderAfter = true } = {}) {
       error: error?.message || "大会一覧を取得できませんでした。",
       truncated: false,
     };
-    if (renderAfter) { renderOnlineKoshienCatalog(); renderDashboard(); }
+    if (renderAfter) { renderOnlineKoshienCatalog(); renderDashboard(); renderRankingEventOptions(); }
     return null;
   }
 }
@@ -4104,6 +4107,7 @@ function onlineTournamentLoadMarkup(view, { compact = false } = {}) {
 }
 
 function renderOnlineTournamentLoadSurfaces() {
+  renderRankingEventOptions();
   renderDashboard();
   renderActiveTournaments();
   renderActiveEventManager();
@@ -4117,7 +4121,6 @@ function renderDashboard() {
     if (els.homeParticipantName) els.homeParticipantName.textContent = participant;
     if (els.homeOpenCount) els.homeOpenCount.textContent = "—";
     if (els.homeMissingTournamentCount) els.homeMissingTournamentCount.textContent = "—";
-    if (els.homeMonthScore) els.homeMonthScore.textContent = "—";
     if (els.homeTotalScore) els.homeTotalScore.textContent = "—";
     if (els.homeReadinessPanel) {
       els.homeReadinessPanel.hidden = true;
@@ -4127,7 +4130,8 @@ function renderDashboard() {
     return;
   }
   const scores = calculateScores();
-  const myScore = scores.find((row) => row.name === participant)?.score || 0;
+  const viewerId = onlineLoadView ? currentAuthUser()?.id : "";
+  const myScore = scores.find(row => viewerId ? row.profileId === viewerId : row.name === participant)?.score;
   const onlineCatalogMode = Boolean(onlineLoadView?.status === "ready");
   const catalogView = onlineCatalogMode ? onlineKoshienCatalogView() : null;
   const catalogRows = catalogView?.rows.filter((row) => row.status !== "archive") || [];
@@ -4146,8 +4150,7 @@ function renderDashboard() {
     ? catalogRows.filter((row) => row.status === "open").length
     : openEvents.length;
   if (els.homeMissingTournamentCount) els.homeMissingTournamentCount.textContent = missingTournamentCount;
-  if (els.homeMonthScore) els.homeMonthScore.textContent = formatScore(myScore);
-  if (els.homeTotalScore) els.homeTotalScore.textContent = formatScore(myScore);
+  if (els.homeTotalScore) els.homeTotalScore.textContent = !rankingEventReady() || myScore == null ? "—" : formatScore(myScore);
   if (els.approvalRuleText) els.approvalRuleText.textContent = `結果確定には${approvalRequired}人の承認が必要`;
   if (els.homeReadinessPanel) els.homeReadinessPanel.hidden = false;
   if (els.homeTournamentHeading) els.homeTournamentHeading.textContent = onlineCatalogMode ? "クラブの大会" : "受付中の大会";
@@ -5484,6 +5487,10 @@ function setActiveEvent(eventId) {
   const event = (state.events || []).find((item) => item.id === eventId);
   if (!event) return;
   if (String(state.activeEventId || "") !== String(event.id)) invalidateOnlineKoshienScope();
+  rankingLocalReturn = null;
+  if (scopedLocalWorkspaceReady() && scopedLocalWorkspace.ids.has(event.id) && baseTemplateId(event.templateId) !== "koshien") {
+    state.participants = Object.keys(event.predictions || {});
+  }
   state.event = event;
   state.activeEventId = event.id;
   state.activeTemplate = event.templateId;
@@ -5686,6 +5693,7 @@ function missingPredictionCount(name) {
 }
 
 function missingPredictionCountForEvent(event, name) {
+  if (scopedLocalWorkspaceReady() && scopedLocalWorkspace.ids.has(event.id) && !Object.hasOwn(event.predictions || {}, name)) return 0;
   ensurePredictionForEvent(event, name);
   const prediction = event.predictions[name];
   const base = baseTemplateId(event.templateId);
@@ -5992,15 +6000,90 @@ function addAndSelectEvent(event) {
   return persist();
 }
 
+function rankingOnlineEventReady() {
+  return Boolean(onlineKoshienCatalogScope())
+    && baseTemplateId(state.event?.templateId) === "koshien"
+    && onlineKoshienLoadState.status === "ready"
+    && loadedKoshienOnlineEventId === state.event.id
+    && lastKoshienOnlineLoadUserId === currentAuthUser()?.id;
+}
+
+function rankingEventChoices() {
+  if (!onlineWorkspaceMode) return (state.events || []).map(row => ({ row, kind: "local" }));
+  const online = [...onlineKoshienCatalogView().rows];
+  if (rankingOnlineEventReady() && !online.some(row => row.id === state.event.id)) online.unshift(state.event);
+  const local = scopedLocalWorkspaceReady()
+    ? (state.events || []).filter(row => scopedLocalWorkspace.ids.has(row.id) && baseTemplateId(row.templateId) !== "koshien")
+    : [];
+  const choices = [...online.map(row => ({ row, kind: "online" })), ...local.map(row => ({ row, kind: "local" }))];
+  // A duplicate id must not let a local event open a different online event.
+  const counts = new Map();
+  for (const { row } of choices) counts.set(row.id, (counts.get(row.id) || 0) + 1);
+  return choices.filter(({ row }) => row.id && counts.get(row.id) === 1);
+}
+
+function rankingEventReady() {
+  if (!state.event?.id || state.activeEventId !== state.event.id) return false;
+  if (onlineWorkspaceMode && onlineKoshienLoadState.status === "loading") return false;
+  const choice = rankingEventChoices().find(({ row }) => row.id === state.event.id);
+  if (!choice) return false;
+  if (choice.kind === "local" && rankingLocalReturn?.eventId === state.event.id
+    && rankingLocalReturn.scope === onlineKoshienCatalogScope()) return false;
+  return choice.kind === "online" ? rankingOnlineEventReady()
+    : !onlineWorkspaceMode || (scopedLocalWorkspaceReady()
+      && scopedLocalWorkspace.ids.has(state.event.id) && baseTemplateId(state.event.templateId) !== "koshien");
+}
+
 function renderRankingEventOptions() {
-  if (!els.rankingEventSelect) return;
-  const currentValue = els.rankingEventSelect.value;
-  els.rankingEventSelect.innerHTML = [
-    `<option value="">全大会</option>`,
-    ...(state.events || []).map((event) => `<option value="${escapeAttr(event.id)}">${escapeHtml(event.name)}</option>`),
-  ].join("");
-  if ([...els.rankingEventSelect.options].some((option) => option.value === currentValue)) {
-    els.rankingEventSelect.value = currentValue;
+  const select = els.rankingEventSelect;
+  if (!select) return;
+  const catalog = onlineWorkspaceMode ? onlineKoshienCatalogView() : null;
+  const loading = onlineWorkspaceMode && onlineKoshienLoadState.status === "loading";
+  const ready = rankingEventReady();
+  const choices = rankingEventChoices();
+  select.replaceChildren(...choices.map(({ row, kind }) => {
+    const scope = !onlineWorkspaceMode ? "" : kind === "local" ? "端末内のみ・" : "オンライン・";
+    const label = row.status === "archive" ? "アーカイブ・" : "";
+    return new Option(scope + label + (row.name || "名称未設定"), row.id);
+  }));
+  if (!ready) select.prepend(new Option(loading ? "読込中…" : "大会を選択してください", ""));
+  select.value = ready ? state.event.id : "";
+  select.disabled = loading || !choices.length;
+  els.scoreboard.hidden = !ready;
+  els.insightBand.hidden = !ready;
+  els.saveButton.disabled = !ready;
+  const hint = ready ? "大会を変更すると予想・編集画面も切り替わります。変更前に入力内容を保存してください。"
+    : loading ? "順位を読み込んでいます。"
+    : choices.length ? "順位を確認する大会を選んでください。" : "表示できる大会がありません。ホームで大会を確認してください。";
+  els.rankingEventNote.textContent = catalog?.truncated ? hint + " オンライン大会一覧は最新100件までです。" : hint;
+}
+
+async function changeRankingEvent() {
+  const id = els.rankingEventSelect.value;
+  const choice = rankingEventChoices().find(({ row }) => row.id === id);
+  if (!choice || (onlineWorkspaceMode && onlineKoshienLoadState.status === "loading")) {
+    renderRankingEventOptions();
+    return;
+  }
+  if (rankingEventReady() && id === state.event.id) return;
+  if (onlineWorkspaceMode && state.event?.id
+    && !window.confirm("大会を切り替えますか？予想・編集画面の未保存の入力は失われます。")) {
+    renderRankingEventOptions();
+    return;
+  }
+  if (choice.kind === "online") {
+    // An unsuccessful online read must not appear to select the previous local event.
+    const returnTo = scopedLocalWorkspaceReady() && scopedLocalWorkspace.ids.has(state.event?.id)
+      ? { eventId: state.event.id, scope: onlineKoshienCatalogScope() } : null;
+    rankingLocalReturn = returnTo;
+    const selected = await selectOnlineKoshienCatalogEvent(id);
+    if (selected && rankingLocalReturn === returnTo) rankingLocalReturn = null;
+    renderRankingEventOptions();
+    renderDashboard();
+  } else {
+    rankingLocalReturn = null;
+    setActiveEvent(id);
+    render();
   }
 }
 
@@ -9741,19 +9824,7 @@ document.addEventListener("click", async (event) => {
   await selectTournamentFromUi(trigger.dataset.eventId);
 });
 
-els.rankingTabs?.querySelectorAll("button").forEach((button) => {
-  button.addEventListener("click", () => {
-    els.rankingTabs.querySelectorAll("button").forEach((item) => item.classList.toggle("is-active", item === button));
-    const label = button.textContent.trim();
-    const shouldShowPanel = label === "カスタム期間" || label === "大会別";
-    if (els.rankingFilterPanel) {
-      els.rankingFilterPanel.hidden = !shouldShowPanel;
-      els.rankingFilterPanel.querySelectorAll("[data-ranking-filter]").forEach((panel) => {
-        panel.hidden = panel.dataset.rankingFilter !== label;
-      });
-    }
-  });
-});
+els.rankingEventSelect?.addEventListener("change", changeRankingEvent);
 
 els.approvalPolicyGroup?.querySelectorAll("[data-approval-policy]").forEach((button) => {
   button.addEventListener("click", () => {
