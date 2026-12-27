@@ -4289,7 +4289,7 @@ function renderActiveEventManager() {
       </div>
       <div class="form-grid active-manager-fields">
         <label class="field"><span>大会名</span><input data-manage-event-name value="${escapeAttr(event.name)}" ${canEditSettings ? "" : "disabled"}></label>
-        <label class="field"><span>締切</span><input data-manage-event-deadline type="datetime-local" value="${escapeAttr(event.deadline || "")}" ${canEditSettings ? "" : "disabled"}></label>
+        <label class="field"><span>締切（端末の時刻）</span><input data-manage-event-deadline type="datetime-local" value="${escapeAttr(deadlineInputValue(event.deadline))}" ${canEditSettings ? "" : "disabled"}></label>
       </div>
       <div class="approval-segment active-manager-status" aria-label="大会状態">
         ${statusActions}
@@ -5743,6 +5743,16 @@ function ensurePredictionForEvent(event, name) {
   if (!event.predictions[name]) event.predictions[name] = createPrediction(event.templateId);
   if (baseTemplateId(event.templateId) === "koshien") normalizeKoshienPrediction(event, name);
   if (baseTemplateId(event.templateId) === "worldCup") normalizeWorldCupPrediction(event, name);
+}
+
+// datetime-local accepts no zone. Match the device time used by the event
+// cards and the existing edit path without modifying the stored timestamp.
+function deadlineInputValue(value) {
+  if (!value || !/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)) return value || "";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "";
+  const local = new Date(date.getTime() - date.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, -1);
 }
 
 function formatDeadline(value) {

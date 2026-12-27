@@ -4,6 +4,7 @@ const { browse, testBrowser } = require("./support/club-browser.cjs");
 
 function installRanking({ width }) {
   const events = ["one", "two", "failed"].map(id => ({
+    prediction_deadline: id === "one" ? "2035-07-31T15:00:00.000Z" : "2035-08-01T00:12:34+09:00",
     id, league_id: "club", preset_type: "koshien", status: id === "two" ? "archive" : "finalized",
     name: id === "two" ? "決勝 <test> " + "あ".repeat(70) : id,
   }));
@@ -45,6 +46,24 @@ function installRanking({ width }) {
     try {
       location.hash = "#ranking";
       for (let i = 0; i < 100 && (!document.querySelector("#ranking.is-active") || !loadedKoshienOnlineEventId); i++) await pause();
+      const checkDeadline = event => {
+        history.replaceState(null, "", "#active");
+        renderPage();
+        const field = document.querySelector("[data-manage-event-deadline]");
+        const instant = new Date(event.prediction_deadline);
+        const pad = n => String(n).padStart(2, "0");
+        const expected = instant.getFullYear() + "-" + pad(instant.getMonth() + 1) + "-" + pad(instant.getDate())
+          + "T" + pad(instant.getHours()) + ":" + pad(instant.getMinutes())
+          + (instant.getSeconds() ? ":" + pad(instant.getSeconds()) : "");
+        check(field?.value === expected && field.disabled, "online deadline missing or shifted");
+        check(state.event.deadline === event.prediction_deadline, "stored deadline changed");
+        const box = field.getBoundingClientRect();
+        check(box.width > 0 && box.left >= 0 && box.right <= width + 1 && field.scrollWidth <= field.clientWidth + 1,
+          "deadline clipped " + [box.x, box.right, field.scrollWidth, field.clientWidth]);
+        history.replaceState(null, "", "#ranking");
+        renderPage();
+      };
+      checkDeadline(events[0]);
       const select = document.querySelector("#rankingEventSelect");
       const scores = document.querySelector("#scoreboard");
       const choose = id => {
@@ -64,6 +83,7 @@ function installRanking({ width }) {
       for (let i = 0; i < 100 && select.disabled; i++) await pause();
       check(select.value === "two" && !scores.hidden && scores.textContent.includes("32.8")
         && !scores.textContent.includes("11.6") && els.homeTotalScore.textContent.includes("32.8"), "switch score");
+      checkDeadline(events[1]);
       check(loads.length === 2 && loads[1][1] && !select.querySelector("test"), "strict selection");
       check(select.getBoundingClientRect().right <= width + 1 && document.documentElement.scrollWidth <= width, "long name");
       check(select.selectedOptions[0].textContent.includes("アーカイブ"), "archive label");
@@ -138,6 +158,7 @@ function installLocalRanking() {
     try {
       const first = createEvent("fightCard", ["Player"], { name: "First" });
       const second = createEvent("rankingOdds", ["Player"], { name: "Second" });
+      second.deadline = "2035-08-01T00:15";
       second.status = "finalized";
       second.resultFlow.status = "finalized";
       second.predictions.Player.picks[0] = second.results.finalTop4[0] = "Team";
@@ -146,12 +167,18 @@ function installLocalRanking() {
       state.events = [first, second];
       setActiveEvent(first.id);
       render();
+      const deadline = document.querySelector("[data-manage-event-deadline]");
+      if (deadline.disabled || deadline.value !== "") return done("open deadline");
+      deadline.value = "2035-07-15T09:30";
+      deadline.dispatchEvent(new Event("change", { bubbles: true }));
+      if (state.event.deadline !== "2035-07-15T09:30") return done("edited deadline");
       const select = els.rankingEventSelect;
       select.value = second.id;
       select.dispatchEvent(new Event("change", { bubbles: true }));
       const saved = JSON.parse(localStorage.getItem(STORAGE_KEY));
       const points = templates.rankingOdds.basePoints[0] * 2;
-      if (state.event.id !== second.id || saved.activeEventId !== second.id || saved.events.length !== 2
+      if (document.querySelector("[data-manage-event-deadline]").value !== "2035-08-01T00:15"
+          || state.event.id !== second.id || saved.activeEventId !== second.id || saved.events.length !== 2
           || els.scoreboard.hidden || els.scoreboard.querySelector(".score-value").textContent !== formatScore(points)) {
         return done("local selection or points");
       }
