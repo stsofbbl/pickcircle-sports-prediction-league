@@ -47,17 +47,24 @@ END $$;
 DROP VIEW pg_temp.ranking_base_check;`;
 }
 
-function transaction(...steps) {
+const shared = ["public.events", "public.predictions", "public.results", "public.scores"];
+function transaction(mode, ...steps) {
   return [`BEGIN;
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL search_path=pg_catalog;
 SET LOCAL lock_timeout='1s';
+SET LOCAL statement_timeout='2s';
+SET LOCAL idle_in_transaction_session_timeout='2s';
 DO $$ BEGIN
+  IF current_setting('server_version_num')::int >= 170000 THEN
+    PERFORM set_config('transaction_timeout','2s',true);
+  END IF;
   IF current_database()<>'ranking_hold_test' OR current_user<>'postgres'
      OR NOT EXISTS (SELECT FROM public.events WHERE id='legacy' AND preset_type='koshien')
   THEN RAISE EXCEPTION 'disposable fixture required'; END IF;
 END $$;
-LOCK TABLE public.events, public.predictions, public.results, public.scores
-  IN ACCESS EXCLUSIVE MODE NOWAIT;`, ...steps, "COMMIT;"].join("\n");
+LOCK TABLE ${shared.join(", ")}
+  IN ${mode} MODE NOWAIT;`, ...steps, "COMMIT;"].join("\n");
 }
 
 const park = part("hold-apply");
@@ -67,11 +74,6 @@ const compare = part("v1-checked-save");
 const removeExtension = `
 -- Loaded only inside the locked rehearsal transaction. Never unpause before
 -- exchanging the revision-aware gate for the unconditional ranking hold.
-DO $$ BEGIN
-  IF (SELECT paused AND comparison_required FROM ranking_v1_private.write_gate
-      WHERE singleton FOR UPDATE NOWAIT) IS DISTINCT FROM true
-  THEN RAISE EXCEPTION 'pause required'; END IF;
-END $$;
 DROP FUNCTION public.ranking_v1_api_read(uuid,uuid,text,text,timestamptz,boolean);
 DROP FUNCTION public.ranking_v1_api_accepting(uuid,uuid,text,timestamptz,boolean);
 DROP FUNCTION public.ranking_v1_api_more(uuid,uuid,text);
@@ -176,10 +178,87 @@ function changeHold(paused) {
   END $$;`;
 }
 
+// These are all persistent data tables of the isolated fixture, including
+// Koshien history, membership, private receipts and the replaceable gate.
+const related = [
+  "auth.users", "public.profiles", "public.leagues", "public.league_members", "public.players",
+  "public.koshien_result_reopens", "yoso_admin_finalize_private.permits",
+  "ranking_v1_private.prediction_players", "ranking_v1_private.finalize_receipts",
+  "ranking_v1_private.finalize_permits", "ranking_v1_private.management_permits",
+  "ranking_v1_private.pick_revisions", "ranking_v1_private.write_gate",
+];
+const protectedTables = [...shared, ...related];
+const hash = expr => `encode(sha256(convert_to((${expr})::text,'UTF8')),'hex')`;
+
+// Logical rows survive pg_dump. Physical versions also catch an update back
+// to the original value on the same cluster. Only digests of row data leave PostgreSQL.
+function fingerprint(physical) {
+  const row = physical ? "jsonb_build_array(r.xmin::text,r.ctid::text,to_jsonb(r))" : "to_jsonb(r)";
+  const sums = protectedTables.map(table =>
+    `(SELECT ${hash(`coalesce(jsonb_agg(${row} ORDER BY (${row})::text COLLATE "C"),'[]')`)} FROM ${table} r)`);
+  if (physical) sums.push("(SELECT system_identifier FROM pg_control_system())");
+  return hash(`jsonb_build_array(${sums.join(",\n")})`);
+}
+
+const paused = `DO $$ BEGIN
+  IF (SELECT paused AND comparison_required FROM ranking_v1_private.write_gate
+      WHERE singleton FOR UPDATE NOWAIT) IS DISTINCT FROM true
+  THEN RAISE EXCEPTION 'pause required'; END IF;
+END $$;`;
+const lockRelated = `LOCK TABLE ${related.join(", ")} IN SHARE MODE NOWAIT;
+SET LOCAL TIME ZONE 'UTC';`;
+
+function capture(run) {
+  const result = run(transaction("SHARE ROW EXCLUSIVE", lockRelated, checkInstalled, paused,
+    `SELECT system_identifier,${fingerprint(false)},${fingerprint(true)} FROM pg_control_system();`));
+  assert.ok(/^\d+\|[a-f0-9]{64}\|[a-f0-9]{64}$/.test(result), "invalid backup evidence");
+  const [cluster, content, version] = result.split("|");
+  return { cluster, content, version };
+}
+
+function checkedRetirement(version) {
+  const fresh = `DO $$ BEGIN
+    IF ${fingerprint(true)} IS DISTINCT FROM '${version}' THEN
+      RAISE EXCEPTION 'stale backup';
+    END IF;
+  END $$;`;
+  return transaction("ACCESS EXCLUSIVE", lockRelated, checkInstalled, paused, fresh, removeExtension, baseline(), park, checkPark);
+}
+
+// Require a separate restored cluster and a successful teardown on it
+// before returning a script bound to the original, pre-dump row versions.
+function prepareRetirement(db, restore) {
+  const source = capture(db.sql);
+  const copy = restore(db.backup());
+  const restored = capture(copy);
+  assert.notEqual(source.cluster, restored.cluster, "independent restore required");
+  assert.equal(source.content, restored.content, "restored data mismatch");
+  return {
+    copy,
+    rehearse() {
+      copy(checkedRetirement(restored.version));
+      // Verify durable state over a new connection. A clean client exit
+      // alone cannot distinguish a committed transaction from EOF.
+      // The unextended #60 inventory is checked before parking. Once
+      // committed, the permanent stop adds its own function to that inventory.
+      const parked = copy(transaction("SHARE ROW EXCLUSIVE", `
+        DO $$ BEGIN
+          IF to_regclass('ranking_v1_private.write_gate') IS NOT NULL
+            OR to_regclass('ranking_v1_private.pick_revisions') IS NOT NULL
+            OR EXISTS (SELECT FROM pg_proc WHERE pronamespace='public'::regnamespace
+              AND proname IN ('ranking_v1_api_read','ranking_v1_api_write_status','ranking_v1_api_checked_save'))
+          THEN RAISE EXCEPTION 'retirement not committed'; END IF;
+        END $$;`, checkPark, "SELECT true;"));
+      assert.equal(parked, "t", "missing retirement confirmation");
+      return checkedRetirement(source.version);
+    },
+  };
+}
+
 module.exports = {
-  stage: transaction(baseline(), park, checkPark),
-  install: transaction(checkPark, part("hold-resume"), baseline(), gate, compare, pages, changeHold(true), checkInstalled),
-  resume: transaction(checkInstalled, changeHold(false)),
-  pause: transaction(checkStop, changeHold(true)),
-  retire: transaction(checkInstalled, removeExtension, baseline(), park, checkPark),
+  stage: transaction("ACCESS EXCLUSIVE", baseline(), park, checkPark),
+  install: transaction("ACCESS EXCLUSIVE", checkPark, part("hold-resume"), baseline(), gate, compare, pages, changeHold(true), checkInstalled),
+  resume: transaction("SHARE ROW EXCLUSIVE", checkInstalled, changeHold(false)),
+  pause: transaction("SHARE ROW EXCLUSIVE", checkStop, changeHold(true)),
+  prepareRetirement,
 };

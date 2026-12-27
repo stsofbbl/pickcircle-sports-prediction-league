@@ -112,18 +112,18 @@ test("ranking client extension preserves submissions through a paused rollback a
   const published = JSON.parse(run(rankings));
   assert.deepEqual(published.map(row => row.score), [32.8, 11.6]);
   const saved = view();
-  assert.throws(() => run(plan.retire), /pause required/);
+  assert.throws(() => plan.prepareRetirement(db, dump => restore(t, dump)), /pause required/);
   run(plan.pause);
   const baseline = records(run);
-  const copy = restore(t, db.backup());
+  const { copy, rehearse } = plan.prepareRetirement(db, dump => restore(t, dump));
   assert.equal(records(copy), baseline);
   assert.equal(copy(actor(2, status)), "true");
   assert.deepEqual(JSON.parse(copy(actor(2, snapshot))).ownPrediction, second);
   assert.deepEqual(JSON.parse(copy(rankings)), published);
-  copy(plan.retire);
+  const retire = rehearse();
   assert.equal(records(copy), baseline);
   assert.throws(() => copy(legacySave), /ranking writes paused/);
-  run(plan.retire);
+  run(retire);
   assert.equal(records(run), baseline);
   assert.equal(run(required), "0");
   assert.throws(() => run(legacySave), /ranking writes paused/);
@@ -152,16 +152,17 @@ test("migration stops on incompatible catalogs, interrupted cutovers and active 
   assert.equal(run(required), "0");
   assert.throws(() => run(legacySave), /ranking writes paused/);
   run(plan.install);
-  interrupt(plan.retire);
+  const retire = plan.prepareRetirement(db, dump => restore(t, dump)).rehearse();
+  interrupt(retire);
   assert.equal(run(actor(2, status)), "true");
   const read = "public.ranking_v1_api_read(uuid,uuid,text,text,timestamptz,boolean)";
   run("GRANT EXECUTE ON FUNCTION " + read + " TO anon;");
   assert.throws(() => run(plan.resume), /interface drift/);
-  assert.throws(() => run(plan.retire), /interface drift/);
+  assert.throws(() => run(retire), /interface drift/);
   run("REVOKE EXECUTE ON FUNCTION " + read + " FROM anon;");
   assert.equal(run(actor(2, status)), "true");
   await holding(db, "BEGIN; SELECT EXISTS(SELECT FROM public.events);", () => {
-    assert.throws(() => run(plan.retire), /could not obtain lock/);
+    assert.throws(() => run(retire), /could not obtain lock/);
     assert.equal(run(actor(2, status)), "true");
   });
   for (const drift of [
@@ -195,4 +196,105 @@ test("migration stops on incompatible catalogs, interrupted cutovers and active 
   run("REVOKE EXECUTE ON FUNCTION " + read + " FROM authenticated;");
   run(plan.pause);
   assert.throws(() => run(legacySave), /ranking writes paused/);
+});
+
+test("retirement refuses a stale restore even when all six competition tables agree", async t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  const plan = require("../prototypes/ranking-compat/plan.cjs");
+  const db = fixture(t);
+  const run = db.sql;
+  run(plan.stage);
+  run(plan.install);
+  const { copy, rehearse } = plan.prepareRetirement(db, dump => restore(t, dump));
+  const retire = rehearse();
+  const member = "'00000000-0000-0000-0000-000000000002'";
+  await holding(db, `BEGIN; UPDATE public.profiles SET display_name='Pending' WHERE id=${member} RETURNING true;`, () => {
+    assert.throws(() => run(retire), /could not obtain lock/);
+  }, { disconnect: true });
+  run(`UPDATE public.profiles SET display_name='Changed' WHERE id=${member};
+       UPDATE public.profiles SET display_name='Fixture' WHERE id=${member};`);
+  assert.throws(() => run(retire), /stale backup/);
+  const beforeDeletion = plan.prepareRetirement(db, dump => restore(t, dump)).rehearse();
+  run(`DELETE FROM auth.users WHERE id=${member};`);
+  assert.equal(records(run), records(copy));
+  assert.equal(run(`SELECT membership_status FROM public.league_members WHERE league_id=${club} AND user_id=${member};`), "removed");
+  assert.throws(() => run(beforeDeletion), /stale backup/);
+  assert.equal(run(required), "3");
+  assert.equal(run(actor(1, status)), "true");
+  assert.throws(() => run(actor(2, snapshot)), /ranking scope denied/);
+  const fresh = plan.prepareRetirement(db, dump => restore(t, dump));
+  run(fresh.rehearse());
+  assert.equal(run(required), "0");
+});
+
+test("source retirement requires an independent and unchanged restore", t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  const plan = require("../prototypes/ranking-compat/plan.cjs");
+  const db = fixture(t);
+  db.sql(plan.stage);
+  db.sql(plan.install);
+  const edit = "UPDATE public.leagues SET name='Changed' WHERE id=" + club + ";";
+  assert.throws(() => plan.prepareRetirement(db, () => db.sql), /independent restore required/);
+  assert.throws(() => plan.prepareRetirement(db, dump => {
+    const copy = restore(t, dump);
+    copy(edit);
+    return copy;
+  }), /restored data mismatch/);
+  const interrupted = plan.prepareRetirement(db, dump => {
+    const copy = restore(t, dump);
+    // psql may exit successfully on EOF even though the transaction aborts.
+    return sql => copy(sql.includes("DROP TABLE ranking_v1_private.write_gate")
+      ? sql.replace(/COMMIT;$/, "") : sql);
+  });
+  assert.throws(interrupted.rehearse, /retirement not committed/);
+  assert.equal(interrupted.copy(required), "3");
+  const { copy, rehearse } = plan.prepareRetirement(db, dump => restore(t, dump));
+  copy(edit);
+  assert.throws(rehearse, /stale backup/);
+  for (const run of [db.sql, copy]) {
+    assert.equal(run(required), "3");
+    assert.equal(run(actor(1, status)), "true");
+  }
+});
+
+test("pausing and resuming allow Koshien readers but never overtake writers", async t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  const plan = require("../prototypes/ranking-compat/plan.cjs");
+  const db = fixture(t);
+  const run = db.sql;
+  run(plan.stage);
+  run(plan.install);
+  const readLegacy = `SELECT total_score=25 FROM public.scores s
+    JOIN public.events e ON e.id=s.event_id JOIN public.predictions p ON p.event_id=e.id
+    JOIN public.results r ON r.event_id=e.id WHERE e.id='legacy';`;
+  for (const step of [plan.resume, plan.pause]) {
+    await holding(db, step.replace(/COMMIT;$/, "SELECT true;"), () => {
+      assert.equal(run("SET lock_timeout='250ms'; " + readLegacy), "t");
+      assert.throws(() => run("BEGIN; LOCK public.events IN ROW EXCLUSIVE MODE NOWAIT;"), /could not obtain lock/);
+    }, { disconnect: true });
+    await holding(db, "BEGIN; LOCK public.events IN ROW EXCLUSIVE MODE; SELECT true;", () => {
+      assert.throws(() => run(step), /could not obtain lock/);
+    });
+    await holding(db, "BEGIN; " + readLegacy, () => run(step));
+    assert.equal(run(actor(2, status)), String(step === plan.pause));
+  }
+});
+
+test("a stalled installation rolls back and releases the Koshien tables", t => {
+  if (!available && !process.env.GITHUB_ACTIONS) return t.skip("PostgreSQL unavailable");
+  const plan = require("../prototypes/ranking-compat/plan.cjs");
+  const db = fixture(t);
+  const run = db.sql;
+  run(plan.stage);
+  // Several short statements exercise the total budget on PG17+. Older
+  // servers can only enforce individual statement and idle limits here.
+  const modern = run("SELECT current_setting('server_version_num')::int >= 170000;") === "t";
+  const stall = modern ? "SELECT pg_sleep(0.5);".repeat(6) : "SELECT pg_sleep(3);";
+  assert.throws(() => run(plan.install.replace(/COMMIT;$/, stall + "COMMIT;")),
+    modern ? /transaction timeout/ : /statement timeout/);
+  assert.equal(run(required), "0");
+  assert.equal(run("SET lock_timeout='250ms'; SELECT total_score=25 FROM public.scores WHERE event_id='legacy';"), "t");
+  assert.throws(() => run(legacySave), /ranking writes paused/);
+  run(plan.install);
+  assert.equal(run(actor(2, status)), "true");
 });
