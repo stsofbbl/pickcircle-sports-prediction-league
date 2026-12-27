@@ -11,6 +11,11 @@ work="$(mktemp -d)"
 chmod 700 "$work"
 created=false
 cleanup(){
+  # Closing stdin aborts the uncommitted lock transaction on early exit.
+  if [[ -n ${lock_in:-} ]]; then
+    exec {lock_in}>&-
+    wait "$lock_pid" || true
+  fi
   if [[ "$created" == true ]]; then
     sudo -u postgres dropdb -h "$socket" --if-exists "$restore_db"
   fi
@@ -37,7 +42,7 @@ SET LOCAL search_path=pg_catalog;
 SELECT format('SELECT %L, count(*), md5(coalesce(jsonb_agg(to_jsonb(t) ORDER BY to_jsonb(t)::text COLLATE "C"), ''[]''::jsonb)::text) FROM %I.%I t;',
  n.nspname||'.'||c.relname,n.nspname,c.relname)
 FROM pg_class c JOIN pg_namespace n ON n.oid=c.relnamespace
-WHERE n.nspname='public' AND c.relkind='r' ORDER BY c.relname;
+WHERE n.nspname='public' AND c.relkind='r' ORDER BY c.relname
 \gexec
 ROLLBACK;
 SQL
@@ -45,12 +50,31 @@ SQL
 gate(){
   cat supabase/release-candidates/koshien-http-conflict/preflight.sql | psql_local "$1"
 }
+# Keep one psql transaction open across dump, restore and verification.
+# SHARE allows pg_dump reads. Never queue behind an in-flight writer.
+coproc FREEZE { psql_local "$source_db"; }
+lock_pid=$FREEZE_PID
+lock_in=${FREEZE[1]}
+lock_out=${FREEZE[0]}
+cat >&"$lock_in" <<'SQL'
+BEGIN;
+SET LOCAL idle_in_transaction_session_timeout = '90s';
+LOCK TABLE public.events, public.matches, public.players, public.phase2_drafts,
+  public.phase2_draft_picks, public.koshien_later_rounds,
+  public.koshien_later_prediction_requests, public.final_score_predictions,
+  public.revenge_picks, public.zombie_predictions IN SHARE MODE NOWAIT;
+SELECT 'locked';
+SQL
+IFS= read -r -t 10 reply <&"$lock_out"
+test "$reply" = locked
+psql_local "$source_db" < tests/sql/koshien-conflict-writer-check.sql
 catalog "$source_db" > "$work/source.catalog"
 data "$source_db" > "$work/source.data"
 gate "$source_db" > "$work/source.gate"
 test "$(wc -l < "$work/source.catalog")" -eq 18
-test "$(wc -l < "$work/source.data")" -ge 10
+test "$(wc -l < "$work/source.data")" -eq 10
 test "$(wc -l < "$work/source.gate")" -eq 5
+test "$(grep -c '|after|t|f|t$' "$work/source.gate")" -eq 5
 # Retain ownership, ACLs, constraints and data. Roles remain in the same disposable cluster.
 sudo -u postgres pg_dump -h "$socket" --format=custom "$source_db" > "$work/synthetic.dump"
 test -s "$work/synthetic.dump"
@@ -72,4 +96,17 @@ gate "$restore_db" > "$work/rollback.gate"
 test "$(grep -c '|before|t|t|f$' "$work/rollback.gate")" -eq 5
 data "$restore_db" > "$work/rollback.data"
 cmp -s "$work/source.data" "$work/rollback.data"
+psql_local "$source_db" < tests/sql/koshien-conflict-writer-check.sql
+# A lost lock session must fail the rehearsal, even if snapshots match.
+cat >&"$lock_in" <<'SQL'
+SELECT count(*) FROM pg_locks
+WHERE pid = pg_backend_pid() AND locktype = 'relation' AND mode = 'ShareLock' AND granted;
+SQL
+IFS= read -r -t 10 reply <&"$lock_out"
+test "$reply" = 10
+# Let the parent consume the response before Bash closes the coprocess pipe.
+printf '%s\n' 'ROLLBACK;' '\q' >&"$lock_in"
+wait "$lock_pid"
+unset lock_in
+echo 'PASS: 10 synthetic tables blocked concurrent writers across backup and verification'
 echo 'PASS: real synthetic pg_dump/pg_restore, 18 catalog categories, all fixture table digests, 5 candidate gates and restored-copy rollback'
