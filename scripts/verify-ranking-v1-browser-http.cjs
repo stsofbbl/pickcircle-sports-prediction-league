@@ -5,6 +5,7 @@
 const assert=require("node:assert/strict"),fs=require("node:fs"),path=require("node:path"),os=require("node:os"),http=require("node:http");
 const {spawn,execFileSync}=require("node:child_process");
 const {createHmac,randomUUID}=require("node:crypto");
+const cutover=require("../tests/support/ranking-http-cutover.cjs");
 const {scoreRanking}=require("../prototypes/ranking-v1/contract.cjs");
 const base=process.env.YOSO_RANKING_HTTP_URL,authBase=process.env.YOSO_RANKING_AUTH_URL,secret=process.env.YOSO_RANKING_HTTP_SECRET;
 assert.equal(process.env.GITHUB_ACTIONS,"true");assert.equal(base,"http://127.0.0.1:39117");assert.equal(authBase,"http://127.0.0.1:39118");
@@ -144,6 +145,27 @@ window.fixture={
  },
  async choose(name){const b=[...root.querySelectorAll('[data-action="select-event"]')].find(e=>e.textContent.includes(name));check(b,"event absent");b.click();await until(()=>!!button("save")||!!button("refresh"),"select event");return true;},
  ids(){return [...root.querySelector('[data-pick="own-0"]').options].map(o=>o.value).filter(Boolean);},
+ // Poll a read-only RPC, never a save. Wait for the actual schema cache,
+ // not just the DDL commit or an arbitrary delay.
+ async waitForStatus(league,actor,removed){
+  const c=await YosoSupabase.client();
+  let last="";
+  for(let i=0;i<60;i++){
+   const r=await c.rpc("ranking_v1_api_write_status",{p_league_id:league,p_actor_id:actor});
+   last=String(Number(r.status))+" "+(/^(PGRST[0-9]{3}|[A-Z0-9]{5})$/.test(r.error?.code)?r.error.code:"-");
+   if(removed?r.status===404&&r.error?.code==="PGRST202":
+     !r.error&&r.data?.paused===true&&r.data.actorId===actor&&r.data.leagueId===league)return true;
+   await sleep(100);
+  }
+  throw Error("schema reload not observed: "+last);
+ },
+ async unavailableSave(ids){
+  fill("own",ids);
+  await action("save",()=>root.textContent.includes("送信していません")&&!button("save"));
+  check(!root.textContent.includes("Browser team")&&!root.querySelector("[data-pick]"),"old draft retained");
+  await window.fixture.refresh("データを取得できませんでした");
+  return true;
+ },
  async pausedSave(ids){
   fill("own",ids);
   await action("save",()=>root.textContent.includes("保存を一時停止")&&!button("save"));
@@ -188,7 +210,7 @@ window.fixture={
 `;
 const page='<!doctype html><html lang="ja"><meta charset="utf-8"><link rel="stylesheet" href="/style.css">'+section+'<script src="/setup.js"></script><script src="/sdk.js"></script><script src="/client.js"></script><script src="/service.js"></script><script src="/ranking.js"></script><script src="/harness.js"></script></html>';
 const routes={"/":page,"/style.css":read("styles.css"),"/setup.js":setup,"/sdk.js":fs.readFileSync(process.argv[2],"utf8"),"/client.js":read("js/supabase-client.js"),"/service.js":read("js/data-service.js"),"/ranking.js":enabled,"/harness.js":harness};
-let calls=0,saveCalls=0,hideSaveResponse=false,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
+let calls=0,legacySaveCalls=0,saveCalls=0,hideSaveResponse=false,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
 const server=http.createServer(async(req,res)=>{
  try{
   const url=new URL(req.url,"http://127.0.0.1");
@@ -207,6 +229,7 @@ const server=http.createServer(async(req,res)=>{
   if(isCreate)createCalls++;
   const isSave=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_checked_save");
   if(isSave)saveCalls++;
+  if(rest&&url.pathname.endsWith("/rpc/ranking_v1_api_save"))legacySaveCalls++;
   const upstream=await fetch((auth?authBase:base)+url.pathname.slice(8)+url.search,{method:req.method,headers,...(["GET","HEAD"].includes(req.method)?{}:{body:Buffer.concat(chunks)}),signal:AbortSignal.timeout(10000)});
   if(isSave&&hideSaveResponse&&upstream.ok){
    await upstream.arrayBuffer();
@@ -300,7 +323,7 @@ async function browser(){
   assert.equal(await a.call("canCreate"),true);assert.equal(await m.call("canCreate"),false);
   await x.call("enter","クラブ所属を確認できません");
   assert.equal(await x.call("canCreate"),false);
-  const name="Browser E2E "+randomUUID().slice(0,8),deadline=new Date(Date.now()+30000).toISOString();
+  const name="Browser E2E "+randomUUID().slice(0,8),deadline=new Date(Date.now()+45000).toISOString();
   await a.call("create",name,deadline);await a.call("open");
   const ids=await a.call("ids");assert.equal(ids.length,4);
   await m.call("leave");await m.call("enter",name);
@@ -372,6 +395,32 @@ async function browser(){
   await m.call("verifyOrder","取得時の提出内容と同じです",other);
   assert.equal(saveCalls,beforeConflict+1);
   console.log("PASS: stale edit after A-B-A rejected in separate Chrome profiles without replay");
+  // Both profiles still have the same submitted order. Only the second
+  // observes the outage. The first keeps its pre-cutover revision.
+  const beforeSwap=saveCalls;
+  sql(fixture+cutover.remove);
+  try{
+    await second.call("waitForStatus",club,member.uid,true);
+    await second.call("unavailableSave",ids);
+  }finally{
+    sql(fixture+cutover.restore);
+  }
+  await second.call("waitForStatus",club,member.uid,false);
+  await second.call("refresh","保存を一時停止");
+  assert.equal(saveCalls,beforeSwap,"missing status allowed submission");
+  assert.equal(sql("SELECT ranking_v1_private.set_hold(false);"),"f");
+  await m.call("conflictSave",ids);
+  await m.call("verifyOrder","取得時の提出内容と同じです",other);
+  assert.equal(saveCalls,beforeSwap+1,"old revision replayed");
+  hideSaveResponse=true;
+  await m.call("uncertainSave",ids);
+  assert.equal(hideSaveResponse,false);
+  await m.call("verifyOrder","送信した予想と一致しています",ids);
+  assert.equal(saveCalls,beforeSwap+2,"lost post-cutover save replayed");
+  await m.call("save",other);
+  assert.equal(saveCalls,beforeSwap+3);
+  assert.equal(legacySaveCalls,0,"legacy save fallback");
+  console.log("PASS: PostgREST schema removal and reload, no offline save, stale revision rejected, lost response reconciled");
   await m.call("verifyStatus",name,"提出済み");
   console.log("PASS: member catalog refreshed after own save, independent of owner submission");
   const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner")&&!privateText.includes("暫定"));
