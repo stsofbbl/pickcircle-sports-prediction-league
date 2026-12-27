@@ -23,7 +23,7 @@ const config={version:1,candidates:["a","b","c","d"].map(id=>({id,label:id==="a"
 const pick={version:1,candidateIds:["a","b","c","d"]};
 const scope={actorId,leagueId,eventId};
 let snapshot={...scope,pickRevision:playerId,name:"<script>bad</script>",sportType:"baseball",deadline:"2027-01-01T00:00:00Z",config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
-let lost=false,paused=false,readOnly=false,late=false;
+let missingSave=false,lost=false,paused=false,readOnly=false,late=false;
 const writeStatus=args=>({data:{actorId:args.p_actor_id,leagueId:args.p_league_id,paused:readOnly}});
 const pauseError={code:"55000",message:"ranking writes paused",details:"internal-detail"};
 const calls=[];
@@ -32,6 +32,7 @@ const controller=RankingFixture.createRankingController({client:{rpc:async(name,
  calls.push({name,args});
  if(args.p_view==="snapshot")return {data:{...snapshot,paused:readOnly}};
  if(name.endsWith("_save")){
+  if(missingSave)return {error:{code:"PGRST202",message:"internal-detail"}};
   if(late)return {error:{code:"42501",message:"ranking prediction closed or unauthorized",details:"internal-detail"}};
   if(paused)return {error:pauseError};
   if(lost)return {error:{message:"offline"}};
@@ -143,6 +144,11 @@ function fill(kind,ids=pick.candidateIds){
  check(!root.textContent.includes("internal-detail")&&!root.textContent.includes("保存応答・再取得"),"unsafe pause notice");
  paused=false;action("refresh").click();await idle();
  check(action("save")&&!root.textContent.includes("保存を一時停止")&&calls.filter(c=>c.name.endsWith("_save")).length===2,"refresh resent prediction or left stale pause");
+ missingSave=true;fill("own",changedOrder);action("save").click();await idle();
+ check(root.textContent.includes("今回の変更は保存されませんでした")&&!root.textContent.includes("internal-detail"),"missing API feedback");
+ check(!action("save")&&document.activeElement===action("refresh")&&root.scrollWidth<=root.clientWidth,"missing API recovery layout");
+ missingSave=false;action("refresh").click();await idle();
+ check(action("save").disabled&&calls.filter(c=>c.name.endsWith("_save")).length===3,"unavailable save replayed");
  late=true;fill("own",changedOrder);action("save").click();await idle();
  check(!action("save")&&!root.querySelector("ol")&&root.textContent.includes("締切を過ぎたか")&&!root.textContent.includes("internal-detail"),"late save guidance");
  check(root.scrollWidth<=root.clientWidth&&action("refresh").getBoundingClientRect().height>=44,"late save mobile layout");
@@ -190,7 +196,7 @@ function fill(kind,ids=pick.candidateIds){
  check(!action("close")&&root.textContent.includes("ほかの処理")&&!root.textContent.includes("internal-detail"),"lock conflict guidance");
  snapshot={...snapshot,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true,publishedPredictions:[]};
  controller.select(scope);await panel.refresh();
- check(calls.filter(c=>c.name.endsWith("_save")).length===7&&calls.filter(c=>c.name.endsWith("_close")).length===1,"conflict caused automatic replay");
+ check(calls.filter(c=>c.name.endsWith("_save")).length===8&&calls.filter(c=>c.name.endsWith("_close")).length===1,"conflict caused automatic replay");
  check(!root.textContent.includes("暫定")&&!action("review-result")&&!action("finalize")&&root.textContent.includes("提出者ゼロ"),"zero submissions allowed futile finalize");
  snapshot={...snapshot,publishedPredictions:Array.from({length:200},(_,i)=>({playerId:"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"),name:"participant "+(i+1),prediction:pick}))};
  controller.select(scope);await panel.refresh();

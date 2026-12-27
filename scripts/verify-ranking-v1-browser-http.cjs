@@ -64,10 +64,10 @@ const currentAuthUser=()=>onlineAuthUser,currentPageId=()=>pageId;
 ${hook}
 const check=(ok,msg)=>{if(!ok)throw Error(msg);};
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
-async function until(fn,label){for(let i=0;i<250;i++){if(fn())return;await sleep(40);}throw Error("timed out: "+label+" / "+document.getElementById("rankingV1Root").textContent.slice(0,200));}
+async function until(fn,label,attempts=250){for(let i=0;i<attempts;i++){if(fn())return;await sleep(40);}throw Error("timed out: "+label+" / "+document.getElementById("rankingV1Root").textContent.slice(0,200));}
 const section=document.getElementById("rankingV1Section"),root=document.getElementById("rankingV1Root");
 const button=key=>root.querySelector('[data-action="'+key+'"]');
-async function action(key,next){const b=button(key);check(b&&!b.disabled,"missing action "+key);b.click();if(next)await until(next,key);}
+async function action(key,next,attempts){const b=button(key);check(b&&!b.disabled,"missing action "+key);b.click();if(next)await until(next,key,attempts);}
 function change(e,value){check(e,"field missing");e.value=value;e.dispatchEvent(new Event("input",{bubbles:true}));e.dispatchEvent(new Event("change",{bubbles:true}));}
 function fill(kind,ids){ids.forEach((id,i)=>change(root.querySelector('[data-pick="'+kind+'-'+i+'"]'),id));}
 window.fixture={
@@ -177,6 +177,14 @@ window.fixture={
   check(!root.textContent.includes("Browser team")&&!root.textContent.includes("保存応答・再取得"),"rejected edit remained visible");
   return true;
  },
+ async interruptedSave(ids,message){
+  fill("own",ids);
+  // Two schema reloads can exceed the normal 10s UI wait. Stay below the 25s CDP timeout.
+  await action("save",()=>root.textContent.includes(message)&&!button("save"),500);
+  check(!root.querySelector("[data-pick]")&&!root.textContent.includes("保存応答・再取得"),"stale order or false confirmation");
+  check(!root.textContent.includes("PGRST")&&!root.textContent.includes("ranking_v1_"),"internal error displayed");
+  return true;
+ },
  async uncertainSave(ids){
   fill("own",ids);
   await action("save",()=>root.textContent.includes("保存結果を確認できません")&&!button("save"));
@@ -210,6 +218,7 @@ window.fixture={
 `;
 const page='<!doctype html><html lang="ja"><meta charset="utf-8"><link rel="stylesheet" href="/style.css">'+section+'<script src="/setup.js"></script><script src="/sdk.js"></script><script src="/client.js"></script><script src="/service.js"></script><script src="/ranking.js"></script><script src="/harness.js"></script></html>';
 const routes={"/":page,"/style.css":read("styles.css"),"/setup.js":setup,"/sdk.js":fs.readFileSync(process.argv[2],"utf8"),"/client.js":read("js/supabase-client.js"),"/service.js":read("js/data-service.js"),"/ranking.js":enabled,"/harness.js":harness};
+let inFlight=null;
 let calls=0,legacySaveCalls=0,saveCalls=0,hideSaveResponse=false,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
 const server=http.createServer(async(req,res)=>{
  try{
@@ -229,8 +238,21 @@ const server=http.createServer(async(req,res)=>{
   if(isCreate)createCalls++;
   const isSave=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_checked_save");
   if(isSave)saveCalls++;
+  const probe=isSave?inFlight:null;
+  if(probe){
+   inFlight=null;
+   assert.ok(probe.ready);
+   await probe.before?.();
+  }
   if(rest&&url.pathname.endsWith("/rpc/ranking_v1_api_save"))legacySaveCalls++;
   const upstream=await fetch((auth?authBase:base)+url.pathname.slice(8)+url.search,{method:req.method,headers,...(["GET","HEAD"].includes(req.method)?{}:{body:Buffer.concat(chunks)}),signal:AbortSignal.timeout(10000)});
+  if(inFlight&&rest&&url.pathname.endsWith("/rpc/ranking_v1_api_write_status")&&upstream.ok){
+   inFlight.ready=(await upstream.clone().json()).paused===false;
+  }
+  if(probe){
+   probe.code=upstream.ok?"ok":(await upstream.clone().json()).code;
+   if(upstream.ok)await probe.after?.();
+  }
   if(isSave&&hideSaveResponse&&upstream.ok){
    await upstream.arrayBuffer();
    hideSaveResponse=false;
@@ -421,6 +443,49 @@ async function browser(){
   assert.equal(saveCalls,beforeSwap+3);
   assert.equal(legacySaveCalls,0,"legacy save fallback");
   console.log("PASS: PostgREST schema removal and reload, no offline save, stale revision rejected, lost response reconciled");
+  // Keep the user's save request intact. Only the separate profile probes
+  // schema availability while the original request is in flight.
+  async function removeApis(){
+    sql(fixture+cutover.remove);
+    await second.call("waitForStatus",club,member.uid,true);
+  }
+  async function restoreApis(){
+    sql(fixture+cutover.restore);
+    await second.call("waitForStatus",club,member.uid,false);
+    assert.equal(sql("SELECT ranking_v1_private.set_hold(false);"),"f");
+  }
+  async function race({before,after,message,code,recover,order,notice}){
+    const count=saveCalls;
+    const probe={before,after,ready:false,code:null};
+    inFlight=probe;
+    try{
+      await m.call("interruptedSave",ids,message);
+      assert.equal(probe.ready,true,"no successful preflight");
+      assert.equal(probe.code,code,"unexpected save response");
+    }finally{
+      inFlight=null;
+    }
+    if(recover)await recover();
+    await m.call("verifyOrder",notice||"取得時の提出内容と同じです",order);
+    assert.equal(saveCalls,count+1,"in-flight request replayed");
+    assert.equal(legacySaveCalls,0,"in-flight save bypassed revision check");
+  }
+  await race({
+    before:()=>assert.equal(sql("SELECT ranking_v1_private.set_hold(true);"),"t"),
+    message:"保存を一時停止しています",code:"55000",order:other,
+    recover:()=>assert.equal(sql("SELECT ranking_v1_private.set_hold(false);"),"f")
+  });
+  await race({before:removeApis,message:"現在、予想を受け付けられません",code:"PGRST202",recover:restoreApis,order:other});
+  await race({
+    before:async()=>{await removeApis();await restoreApis();},
+    message:"この画面の情報が古いため",code:"PT409",order:other
+  });
+  await race({
+    after:removeApis,message:"保存応答は確認済みです",code:"ok",recover:restoreApis,
+    notice:"送信した予想と一致しています",order:ids
+  });
+  await m.call("save",other);
+  console.log("PASS: in-flight save after ready: paused, unavailable, stale and acknowledged before read outage; no replay");
   await m.call("verifyStatus",name,"提出済み");
   console.log("PASS: member catalog refreshed after own save, independent of owner submission");
   const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner")&&!privateText.includes("暫定"));

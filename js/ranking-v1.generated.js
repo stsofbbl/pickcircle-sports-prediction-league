@@ -351,6 +351,9 @@ function createRankingController({client}){
   function errorKind(error,mutation,acknowledged,attempt){
     if(acknowledged)return "confirmed_reload_failed";
     if(error instanceof PickRevisionUnavailable)return "prediction_version_unavailable";
+    // PostgREST could not resolve this RPC. A generic 404 or a lost
+    // response cannot establish whether the submitted order was saved.
+    if(attempt==="save"&&error?.code==="PGRST202")return "save_unavailable";
     if(attempt==="save"&&error?.code==="PT409"&&error.message==="ranking prediction changed")return "prediction_changed";
     if(attempt==="save"&&error?.code==="22023")return "prediction_rejected";
     if(attempt==="save"&&error?.code==="42501"&&error.message==="ranking prediction closed or unauthorized")return "prediction_closed_or_denied";
@@ -658,6 +661,7 @@ const notices={
 };
 const messages={
   write_status_unknown:"保存状態を確認できないため、送信していません。再取得してください。",
+  save_unavailable:"現在、予想を受け付けられません。今回の変更は保存されませんでした。時間をおいて「再取得」で提出内容を確認してください。",
   writes_paused:"保存を一時停止しています。今回の変更は保存されませんでした。予想の締切は変わりません。時間をおいて再取得してください。",
   conflict_reload_required:"他の操作で情報が変更されました。再取得して確認してください。",
   prediction_changed:"この画面の情報が古いため、今回の変更は保存されませんでした。最新の予想を確認してから編集してください。",
@@ -758,7 +762,7 @@ function mountRankingPanel(root,controller,{newId=()=>globalThis.crypto.randomUU
     status.setAttribute("role","status");
     const stale=state.error==="prediction_changed";
     const refresh=button(root,stale?"最新の予想を確認":"再取得","refresh",()=>controller.refresh(),busy);
-    if(stale&&doc.activeElement===doc.body)refresh.focus();
+    if((stale||state.error==="save_unavailable")&&doc.activeElement===doc.body)refresh.focus();
     if(!v){
       if(!state.error&&!busy)add(root,"p","大会情報を取得してください。");
       return;

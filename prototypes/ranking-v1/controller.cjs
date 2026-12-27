@@ -29,6 +29,9 @@ function createRankingController({client}){
   function errorKind(error,mutation,acknowledged,attempt){
     if(acknowledged)return "confirmed_reload_failed";
     if(error instanceof PickRevisionUnavailable)return "prediction_version_unavailable";
+    // PostgREST could not resolve this RPC. A generic 404 or a lost
+    // response cannot establish whether the submitted order was saved.
+    if(attempt==="save"&&error?.code==="PGRST202")return "save_unavailable";
     if(attempt==="save"&&error?.code==="PT409"&&error.message==="ranking prediction changed")return "prediction_changed";
     if(attempt==="save"&&error?.code==="22023")return "prediction_rejected";
     if(attempt==="save"&&error?.code==="42501"&&error.message==="ranking prediction closed or unauthorized")return "prediction_closed_or_denied";

@@ -525,3 +525,30 @@ test("a paused preflight keeps the stop notice if the read-only snapshot lacks a
   assert.equal(h.controller.getState().error,"prediction_version_unavailable");
   assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,0);
 });
+
+test("missing save RPC is distinct from an unconfirmed write and a missing post-save read",async()=>{
+  for(const [phase,expected,notice] of [
+    ["status","write_status_unknown",null],
+    ["save","save_unavailable",null],
+    ["reload","confirmed_reload_failed","prediction_matches"],
+    ["transport","unconfirmed_reload_required","prediction_matches"],
+  ]){
+    const h=harness();await h.controller.refresh();
+    const missing=()=>({error:{code:"PGRST202",message:"internal endpoint detail"}});
+    if(phase==="status")h.status(missing);
+    h.respond((name,args)=>{
+      if(phase==="transport")return {error:{status:404,message:"network gateway"}};
+      if(phase==="reload"&&name.endsWith("_save"))return {data:{actorId,leagueId,eventId,prediction:args.p_prediction}};
+      return missing();
+    });
+    await assert.rejects(h.controller.save(pick));
+    assert.equal(h.controller.getState().error,expected,phase);
+    assert.equal(h.controller.getState().view,null);
+    await assert.rejects(h.controller.save(pick),/unavailable/);
+    h.status(()=>({data:{actorId,leagueId,paused:false}}));
+    h.respond(()=>({data:{...base,ownPrediction:pick}}));
+    await h.controller.refresh();
+    assert.equal(h.controller.getState().notice,notice,phase);
+    assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,phase==="status"?0:1);
+  }
+});
