@@ -42,6 +42,9 @@ GRANT EXECUTE ON FUNCTION public.list_my_clubs() TO authenticated;
 SQL
 # Add the page and status RPCs only to the disposable HTTP fixture after the pinned checks.
 # Load before PostgREST builds its schema cache. The workflow drops the test DB on exit.
+# Reuse the same membership request and review SQL as the isolated rejoin tests.
+node -e 'process.stdout.write(require("./tests/support/ranking-rejoin.cjs").joinRequestSql())' |
+  sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f -
 sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-v1-pages-candidate.sql
 sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-hold-status.sql
 sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-v1-pages-read.sql

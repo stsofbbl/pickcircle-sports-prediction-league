@@ -23,13 +23,15 @@ const config={version:1,candidates:["a","b","c","d"].map(id=>({id,label:id==="a"
 const pick={version:1,candidateIds:["a","b","c","d"]};
 const scope={actorId,leagueId,eventId};
 let snapshot={...scope,pickRevision:playerId,name:"<script>bad</script>",sportType:"baseball",deadline:"2027-01-01T00:00:00Z",config,status:"open",canManage:false,canSubmit:true,predictionsPublic:false,ownPrediction:null,publishedPredictions:[],result:null,ranking:[]};
-let missingSave=false,lost=false,paused=false,readOnly=false,late=false;
+let removed=false,missingSave=false,lost=false,paused=false,readOnly=false,late=false;
 const writeStatus=args=>({data:{actorId:args.p_actor_id,leagueId:args.p_league_id,paused:readOnly}});
 const pauseError={code:"55000",message:"ranking writes paused",details:"internal-detail"};
 const calls=[];
+const saveCount=()=>calls.filter(c=>c.name.endsWith("_save")).length;
 const controller=RankingFixture.createRankingController({client:{rpc:async(name,args)=>{
  if(name.endsWith("_write_status"))return writeStatus(args);
  calls.push({name,args});
+ if(removed&&(args.p_view==="snapshot"||name.endsWith("_save")))return {error:{code:"42501",message:"ranking scope denied"}};
  if(args.p_view==="snapshot")return {data:{...snapshot,paused:readOnly}};
  if(name.endsWith("_save")){
   if(missingSave)return {error:{code:"PGRST202",message:"internal-detail"}};
@@ -111,7 +113,7 @@ function fill(kind,ids=pick.candidateIds){
  check(action("save").disabled,"duplicate prediction enabled");
  check(root.querySelector('[data-pick-feedback="own"]').textContent.includes("同じ候補")&&duplicate.getAttribute("aria-invalid")==="true","duplicate feedback missing");
  fill("own");action("save").click();await idle();
- check(calls.filter(c=>c.name.endsWith("_save")).length===1,"save not dispatched exactly once");
+ check(saveCount()===1,"save not dispatched exactly once");
  check(controller.getState().view.ownPrediction.candidateIds.join(",")==="a,b,c,d","save not reloaded");
  check(root.textContent.includes("保存応答・再取得"),"confirmation not displayed");
  const savedOrder=[...root.querySelectorAll('[data-pick^="own-"]')];
@@ -125,7 +127,7 @@ function fill(kind,ids=pick.candidateIds){
  check(action("save").disabled&&!root.textContent.includes("未保存"),"reverting an edit left it dirty");
  action("save").closest("form").dispatchEvent(new Event("submit",{cancelable:true}));
  await idle();
- check(calls.filter(c=>c.name.endsWith("_save")).length===1,"unchanged prediction replayed");
+ check(saveCount()===1,"unchanged prediction replayed");
  check(!root.querySelector("img")&&!root.querySelector("script"),"untrusted label was parsed as HTML");
  readOnly=true;await panel.refresh();
  check(!action("save")&&!root.textContent.includes("予想受付中")&&root.textContent.includes("あなたの予想")&&root.textContent.includes("締切は変わりません"),"paused prediction missing or editable");
@@ -143,12 +145,23 @@ function fill(kind,ids=pick.candidateIds){
  check(!action("save")&&action("refresh")&&root.textContent.includes("保存を一時停止")&&root.textContent.includes("締切は変わりません"),"missing pause guidance");
  check(!root.textContent.includes("internal-detail")&&!root.textContent.includes("保存応答・再取得"),"unsafe pause notice");
  paused=false;action("refresh").click();await idle();
- check(action("save")&&!root.textContent.includes("保存を一時停止")&&calls.filter(c=>c.name.endsWith("_save")).length===2,"refresh resent prediction or left stale pause");
+ check(action("save")&&!root.textContent.includes("保存を一時停止")&&saveCount()===2,"refresh resent prediction or left stale pause");
  missingSave=true;fill("own",changedOrder);action("save").click();await idle();
  check(root.textContent.includes("今回の変更は保存されませんでした")&&!root.textContent.includes("internal-detail"),"missing API feedback");
  check(!action("save")&&document.activeElement===action("refresh")&&root.scrollWidth<=root.clientWidth,"missing API recovery layout");
  missingSave=false;action("refresh").click();await idle();
- check(action("save").disabled&&calls.filter(c=>c.name.endsWith("_save")).length===3,"unavailable save replayed");
+ check(action("save").disabled&&saveCount()===3,"unavailable save replayed");
+ const beforeRemoval=saveCount();
+ removed=true;fill("own",changedOrder);action("save").click();await idle();
+ check(root.textContent.includes("今回の変更は保存されませんでした")&&root.textContent.includes("所属・権限"),"missing membership guidance");
+ check(!root.querySelector("[data-pick]")&&!action("save")&&document.activeElement===action("refresh"),"revoked form or focus");
+ check(root.scrollWidth<=root.clientWidth&&action("refresh").getBoundingClientRect().height>=44,"revoked mobile recovery");
+ action("refresh").click();await idle();
+ check(!action("save")&&!root.textContent.includes(snapshot.name)&&controller.getState().accessDenied,"pending access retained");
+ check(document.activeElement===action("refresh"),"pending recovery lost focus");
+ removed=false;action("refresh").click();await idle();
+ check(action("save").disabled&&saveCount()===beforeRemoval+1,"rejoin replayed prediction");
+ const beforeLate=saveCount();
  late=true;fill("own",changedOrder);action("save").click();await idle();
  check(!action("save")&&!root.querySelector("ol")&&root.textContent.includes("締切を過ぎたか")&&!root.textContent.includes("internal-detail"),"late save guidance");
  check(root.scrollWidth<=root.clientWidth&&action("refresh").getBoundingClientRect().height>=44,"late save mobile layout");
@@ -196,7 +209,7 @@ function fill(kind,ids=pick.candidateIds){
  check(!action("close")&&root.textContent.includes("ほかの処理")&&!root.textContent.includes("internal-detail"),"lock conflict guidance");
  snapshot={...snapshot,status:"resultWait",canManage:true,canSubmit:false,predictionsPublic:true,publishedPredictions:[]};
  controller.select(scope);await panel.refresh();
- check(calls.filter(c=>c.name.endsWith("_save")).length===8&&calls.filter(c=>c.name.endsWith("_close")).length===1,"conflict caused automatic replay");
+ check(saveCount()===beforeLate+5&&calls.filter(c=>c.name.endsWith("_close")).length===1,"conflict caused automatic replay");
  check(!root.textContent.includes("暫定")&&!action("review-result")&&!action("finalize")&&root.textContent.includes("提出者ゼロ"),"zero submissions allowed futile finalize");
  snapshot={...snapshot,publishedPredictions:Array.from({length:200},(_,i)=>({playerId:"00000000-0000-4000-8000-"+String(i+1).padStart(12,"0"),name:"participant "+(i+1),prediction:pick}))};
  controller.select(scope);await panel.refresh();

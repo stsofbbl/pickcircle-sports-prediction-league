@@ -552,3 +552,27 @@ test("missing save RPC is distinct from an unconfirmed write and a missing post-
     assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,phase==="status"?0:1);
   }
 });
+
+test("scope lost during a save hides the old order and only a fresh authorized read can enable editing",async()=>{
+  const h=harness({...base,ownPrediction:pick});
+  const denied=()=>({error:{code:"42501",message:"ranking scope denied"}});
+  await h.controller.refresh();
+  h.respond(denied);
+  await assert.rejects(h.controller.save(other));
+  const state=h.controller.getState();
+  assert.equal(state.error,"save_scope_denied");
+  assert.equal(state.accessDenied,true);
+  assert.equal(state.view,null);
+  assert.equal(state.catalog,null);
+  assert.equal(state.review,null);
+  await assert.rejects(h.controller.refresh());
+  assert.equal(h.controller.getState().error,"denied_reload_required");
+  await assert.rejects(h.controller.save(other),/unavailable/);
+  h.respond(()=>({data:{...base,ownPrediction:pick,pickRevision:actorId}}));
+  const restored=await h.controller.refresh();
+  assert.deepEqual(restored.ownPrediction,pick);
+  assert.equal(restored.pickRevision,actorId);
+  assert.equal(h.controller.getState().accessDenied,false);
+  assert.equal(h.controller.getState().notice,null);
+  assert.equal(h.calls.filter(c=>c.name.endsWith("_save")).length,1);
+});

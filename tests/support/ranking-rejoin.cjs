@@ -4,7 +4,7 @@ const { read } = require("./club-fixture.cjs");
 const { compete } = require("./ranking-checked-save.cjs");
 const { memberView } = require("./ranking-member-view.cjs");
 
-function installJoin(sql) {
+function joinRequestSql() {
   // Only the missing table and request RPC. Keep the ranking fixture's
   // existing membership policies, triggers, and remove_club_member intact.
   const migration = read("supabase/migrations/20260726150000_add_club_membership_workflow.sql");
@@ -14,7 +14,7 @@ function installJoin(sql) {
     assert.ok(from >= 0 && to > from, start);
     return migration.slice(from, to);
   }
-  sql(`BEGIN;
+  return `
     ${section("create table if not exists public.league_join_requests", "create or replace function public.is_league_member")}
     ${section("create or replace function public.request_club_join", "create or replace function public.list_my_club_join_requests")}
     ${section("create or replace function public.list_pending_club_join_requests", "create or replace function public.review_club_join_request")}
@@ -24,6 +24,12 @@ function installJoin(sql) {
     REVOKE ALL ON FUNCTION public.request_club_join(uuid) FROM PUBLIC, anon;
     GRANT EXECUTE ON FUNCTION public.request_club_join(uuid) TO authenticated;
     ${read("supabase/migrations/20260727050621_fix_review_club_join_request_ambiguous_conflict.sql")}
+  `;
+}
+
+function installJoin(sql) {
+  sql(`BEGIN;
+    ${joinRequestSql()}
     ${read("tests/sql/ranking-v1-pages-read.sql")}
     COMMIT;`);
 }
@@ -150,4 +156,4 @@ async function verifyRejoin(source, createDatabase, { actor, club, cup, original
   assert.throws(() => snapshot(source), /ranking scope denied/);
 }
 
-module.exports = { verifyRejoin };
+module.exports = { joinRequestSql, verifyRejoin };

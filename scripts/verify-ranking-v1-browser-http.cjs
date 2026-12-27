@@ -177,6 +177,39 @@ window.fixture={
   check(!root.textContent.includes("Browser team")&&!root.textContent.includes("保存応答・再取得"),"rejected edit remained visible");
   return true;
  },
+ async removeMember(leagueId,userId){
+  const receipt=await YosoDataService.league.removeMember({leagueId,userId});
+  check(receipt?.removed&&receipt.history_preserved&&receipt.league_id===leagueId&&receipt.user_id===userId,"removal receipt");
+  return true;
+ },
+ async requestReturn(leagueId){
+  const receipt=await YosoDataService.league.requestJoin({leagueId});
+  check(receipt?.request_status==="pending"&&!!receipt.request_id,"rejoin not pending");
+  return receipt.request_id;
+ },
+ async cannotSelfApprove(requestId){
+  try{await YosoDataService.league.reviewJoinRequest({requestId,approve:true});}
+  catch(error){check(error?.code==="42501","unexpected self-review error");return true;}
+  throw Error("member approved own request");
+ },
+ async approveReturn(leagueId,userId,requestId){
+  const api=YosoDataService.league;
+  const rows=await api.listPendingJoinRequests({leagueId});
+  check(rows.filter(r=>r.request_id===requestId&&r.requester_id===userId).length===1,"missing request");
+  const receipt=await api.reviewJoinRequest({requestId,approve:true});
+  check(receipt?.request_status==="approved"&&receipt.league_id===leagueId&&receipt.requester_id===userId
+    &&receipt.request_id===requestId,"approval receipt");
+  return true;
+ },
+ async deniedWhilePending(name){
+  check(!root.textContent.includes(name)&&!root.textContent.includes("Browser team"),"event visible after removal");
+  check(document.activeElement===button("refresh"),"missing recovery focus");
+  await action("refresh",()=>root.textContent.includes("操作できません。所属・権限"));
+  check(document.activeElement===button("refresh"),"missing pending recovery focus");
+  check(!button("save")&&!root.querySelector("[data-pick]")&&!root.textContent.includes(name)
+    &&!root.textContent.includes("Browser team"),"pending member could see private event");
+  return true;
+ },
  async interruptedSave(ids,message){
   fill("own",ids);
   // Two schema reloads can exceed the normal 10s UI wait. Stay below the 25s CDP timeout.
@@ -486,6 +519,34 @@ async function browser(){
   });
   await m.call("save",other);
   console.log("PASS: in-flight save after ready: paused, unavailable, stale and acknowledged before read outage; no replay");
+  // Start both profiles with the same receipt. No cutover or intervening
+  // pick changes: only membership changes can invalidate the second form.
+  await second.call("verifyOrder","取得時の提出内容と同じです",other);
+  const slot=()=>sql("SELECT submission_slot FROM ranking_v1_private.prediction_players WHERE user_id='"+member.uid+"' AND league_id='"+club+"';");
+  const retained=slot();
+  assert.match(retained,/^[1-9][0-9]*$/);
+  const beforeRejoin=saveCalls;
+  await race({
+    before:()=>a.call("removeMember",club,member.uid),
+    message:"クラブの所属・権限を確認してから",code:"42501",order:other,
+    recover:async()=>{
+      const request=await m.call("requestReturn",club);
+      await m.call("cannotSelfApprove",request);
+      await m.call("deniedWhilePending",name);
+      await a.call("approveReturn",club,member.uid,request);
+    }
+  });
+  await second.call("conflictSave",ids);
+  await second.call("verifyOrder","取得時の提出内容と同じです",other);
+  assert.equal(saveCalls,beforeRejoin+2,"denied or stale request replayed");
+  assert.equal(slot(),retained);
+  await second.call("save",ids);
+  await m.call("verifyOrder","取得時の提出内容と同じです",ids);
+  await m.call("save",other);
+  assert.equal(saveCalls,beforeRejoin+4);
+  assert.equal(legacySaveCalls,0);
+  assert.equal(slot(),retained);
+  console.log("PASS: in-flight membership removal, denied self-approval and pending read, owner approval, old profile rejected, fresh edits retain slot");
   await m.call("verifyStatus",name,"提出済み");
   console.log("PASS: member catalog refreshed after own save, independent of owner submission");
   const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner")&&!privateText.includes("暫定"));
