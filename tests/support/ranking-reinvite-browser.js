@@ -11,11 +11,18 @@
     if (error) throw error;
     return data;
   }
+  // Login clears the legacy workspace ID. Use the same effective club as
+  // the ranking panel, rejecting an empty or conflicting selection.
+  function ownerScope() {
+    const club = rankingV1HostContext().leagueId;
+    check(club, "missing selected club");
+    return { club };
+  }
   async function show(owner) {
     session?.abort();
     session = new AbortController();
     await mountReinvite(panel, { owner, signal: session.signal, call(name, key) {
-      if (name === "owner_panel") return rpc(name, { club: onlineLeagueId });
+      if (name === "owner_panel") return rpc(name, ownerScope());
       if (name === "recipient_panel") return rpc(name, {});
       if (name === "offer") return rpc(name, { prior: key });
       if (name === "withdraw" || name === "cancel") {
@@ -34,11 +41,12 @@
     check(document.activeElement === control("refresh"), "reinvite recovery focus");
   }
   Object.assign(window.fixture, {
-    async offerReturn() {
+    async offerReturn(leagueId) {
+      check(ownerScope().club === leagueId, "wrong selected club");
       await show(true);
       await confirm("offer", "Browser member");
       check(panel.textContent.includes("再招待しました。") && control("withdraw"), "offer not sent");
-      const rows = await rpc("owner_panel", { club: onlineLeagueId });
+      const rows = await rpc("owner_panel", ownerScope());
       return rows[0].invitation;
     },
     async rejectWrongRecipient(invitation) {

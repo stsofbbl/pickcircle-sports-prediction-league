@@ -565,7 +565,7 @@ async function browser(){
   const beforeInvite=saveCalls;
   await a.call("removeMember",club,member.uid);
   await m.call("membershipDenied");
-  const invitation=await a.call("offerReturn");
+  const invitation=await a.call("offerReturn",club);
   assert.match(invitation,/^[0-9a-f-]{36}$/);
   await x.call("rejectWrongRecipient",invitation);
   const beforeConsent=consentCalls;
