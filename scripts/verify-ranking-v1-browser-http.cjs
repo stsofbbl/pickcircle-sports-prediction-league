@@ -425,7 +425,20 @@ async function browser(){
   console.log("PASS: authenticated pause, stale form blocked before save, read-only refresh and resume");
   // The HTTP fixture is discarded on exit. Exercise the rest of the lifecycle
   // under the alternative triggers, using the same client contract.
-  sql(fixture+read("tests/sql/ranking-hold-switch.sql"));
+  const installGate=fixture+read("tests/sql/ranking-hold-switch.sql");
+  // Only the disposable setup transaction can be retried. A rejected NOWAIT
+  // rolls back its preceding DDL when psql exits. Never retry a client RPC.
+  for(let attempt=1;;attempt++){
+    try{
+      sql(installGate);
+      break;
+    }catch(error){
+      const contention=/^ERROR: +could not obtain lock on relation "public\.(events|predictions|results|scores)"$/;
+      if(attempt>=4||!contention.test(error.stderr?.trim()))throw error;
+      console.log("Disposable gate install: lock busy, retry after rollback",attempt);
+      await delay(100*attempt);
+    }
+  }
   await checkPause("SELECT ranking_v1_private.set_hold(true);","SELECT ranking_v1_private.set_hold(false);");
   console.log("PASS: authenticated single-row pause and resume, no automatic save");
   const withdrawal="public.ranking_v1_api_checked_withdraw(uuid,text,uuid,jsonb,uuid)";
