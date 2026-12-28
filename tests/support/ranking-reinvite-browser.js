@@ -4,9 +4,11 @@
   const panel = document.body.appendChild(document.createElement("aside"));
   const control = action => panel.querySelector('[data-action="' + action + '"]');
   const ready = () => until(() => panel.getAttribute("aria-busy") === "false", "reinvite");
-  let session;
+  let session, delayedReceipt;
+  const rpcNames = [];
   async function rpc(name, args) {
     const client = await YosoSupabase.client();
+    rpcNames.push(name);
     const { data, error } = await client.rpc("fixture_" + name, args);
     if (error) throw error;
     return data;
@@ -18,17 +20,26 @@
     check(club, "missing selected club");
     return { club };
   }
-  async function show(owner) {
+  async function show(owner, holdReceipt) {
     session?.abort();
-    session = new AbortController();
-    await mountReinvite(panel, { owner, signal: session.signal, call(name, key) {
+    const binding = new AbortController();
+    session = binding;
+    const viewer = currentAuthUser().id;
+    const client = await YosoSupabase.client();
+    if (binding.signal.aborted) return;
+    const { data: { subscription } } = client.auth.onAuthStateChange((_event, next) => {
+      if (next?.user.id !== viewer) binding.abort();
+    });
+    binding.signal.addEventListener("abort", () => subscription.unsubscribe(), { once: true });
+    await mountReinvite(panel, { owner, signal: binding.signal, call(name, key) {
       if (name === "owner_panel") return rpc(name, ownerScope());
       if (name === "recipient_panel") return rpc(name, {});
       if (name === "offer") return rpc(name, { prior: key });
       if (name === "withdraw" || name === "cancel") {
         return rpc("cancel", { invitation: key, withdraw: name === "withdraw" });
       }
-      return rpc(name, { invitation: key });
+      const response = rpc(name, { invitation: key });
+      return name === "receipt" && holdReceipt ? response.then(holdReceipt) : response;
     } });
   }
   async function confirm(action, expectedName) {
@@ -100,6 +111,41 @@
       await ready();
       check(panel.textContent.includes("申請の受付を確認しました。") && panel.textContent.includes("承認待ち")
         && !control("accept") && !control("cancel"), "consent receipt not reconciled");
+    },
+    async prepareDelayedReceipt() {
+      // Delay only delivery to the panel, after the real SDK has read the receipt.
+      delayedReceipt = Promise.withResolvers();
+      const gate = delayedReceipt;
+      await show(false, async decision => {
+        gate.decision = decision;
+        await gate.promise;
+        return decision;
+      });
+      check(control("cancel"), "no invitation before switch");
+    },
+    async switchDuringReceipt(email, password, uid, invitation) {
+      await confirm("cancel", "Fixture Club");
+      check(panel.textContent.includes("この招待は操作できません"), "expected lost race");
+      const beforeSwitch = rpcNames.length;
+      control("refresh").click();
+      try {
+        await until(() => "decision" in delayedReceipt, "receipt from prior account");
+        check(delayedReceipt.decision === "accept", "missing prior account receipt");
+        await window.fixture.login(email, password, uid);
+        check(!panel.textContent && !panel.hasAttribute("aria-busy"), "prior account panel retained");
+        await show(false);
+        check(panel.textContent.includes("再招待や申請状況はありません。"), "new account saw invitation");
+        check(await rpc("receipt", { invitation }) === null, "receipt visible after switch");
+        control("refresh").focus();
+      } finally {
+        delayedReceipt.resolve();
+        delayedReceipt = undefined;
+      }
+      // Flush the held promise chain before checking the replacement panel.
+      await sleep(0);
+      check(rpcNames.slice(beforeSwitch).join() === "receipt,recipient_panel,receipt", "unexpected reinvite request after switching");
+      check(!panel.querySelector("article") && !panel.querySelector('[role="status"]').textContent
+        && document.activeElement === control("refresh"), "late receipt changed replacement panel");
     },
     async pendingReturn(leagueId, userId) {
       const rows = await YosoDataService.league.listPendingJoinRequests({ leagueId });

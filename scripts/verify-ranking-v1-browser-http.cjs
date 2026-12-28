@@ -631,8 +631,15 @@ async function browser(){
   const invitation=await a.call("offerReturn",club);
   assert.match(invitation,/^[0-9a-f-]{36}$/);
   await x.call("rejectWrongRecipient",invitation);
+  await x.call("login",member.email,member.password,member.uid);
+  await x.call("prepareDelayedReceipt");
   const beforeConsent=consentCalls;
   await competeForInvite("accept",invitation);
+  const beforeSwitch=closeCalls;
+  await x.call("switchDuringReceipt",outsider.email,outsider.password,outsider.uid,invitation);
+  assert.equal(closeCalls,beforeSwitch+1,"decline replayed during account switch");
+  assert.ok(priorApproval()===originalApproval && slot()===retained,"switch modified history or prediction");
+  console.log("PASS: real SDK account switch during receipt delivery, old panel cleared, new account denied receipt");
   console.log("PASS: consent committed before withdrawal and decline, both rejected, recipient receipt and owner privacy verified");
   const pending=await a.call("pendingReturn",club,member.uid);
   assert.match(pending,/^[0-9a-f-]{36}$/);
