@@ -135,11 +135,21 @@ function mountReinvite(root, { owner, call, isCurrent = () => true, signal }) {
     list.replaceChildren(...cards);
   }
 
-  function reconciliationMessage(verified) {
-    if (!verified) return "前回の操作結果は確認できません。最新の一覧をご確認ください。";
-    const { action } = unconfirmed;
-    unconfirmed = undefined;
-    return actions[action].verified;
+  function reconciliationMessage(decision) {
+    const { action, unavailable } = unconfirmed;
+    // The same account may have confirmed the opposite choice on another device.
+    // Never infer another person's decision from a missing invitation.
+    const ownDecision = !owner && (action === "accept" || action === "cancel")
+      && (decision === "accept" || decision === "cancel");
+    if (decision === action || ownDecision) {
+      unconfirmed = undefined;
+      return actions[decision].verified;
+    }
+    if (unavailable && decision === null) {
+      unconfirmed = undefined;
+      return "この招待は操作できません。最新の一覧をご確認ください。";
+    }
+    return "前回の操作結果は確認できません。最新の一覧をご確認ください。";
   }
 
   async function load(write) {
@@ -168,17 +178,25 @@ function mountReinvite(root, { owner, call, isCurrent = () => true, signal }) {
       if (unconfirmed && unconfirmed.action !== "offer") {
         const decision = await call("receipt", unconfirmed.key);
         if (!valid()) return;
-        message = reconciliationMessage(decision === unconfirmed.action);
+        message = reconciliationMessage(decision);
       }
       const rows = await call(owner ? "owner_panel" : "recipient_panel");
       if (!valid()) return;
       if (unconfirmed?.action === "offer") {
-        message = reconciliationMessage(rows.some((row) => row.prior === unconfirmed.key && uuid.test(row.invitation)));
+        const sent = rows.some((row) => row.prior === unconfirmed.key && uuid.test(row.invitation));
+        message = reconciliationMessage(sent ? "offer" : null);
       }
       render(rows);
       status.textContent = message;
-    } catch {
+    } catch (error) {
       if (valid()) {
+        if (write && unconfirmed && error?.code === "42501" && error.message === "unavailable") {
+          unconfirmed = { ...write, unavailable: true };
+        }
+        if (unconfirmed?.unavailable) {
+          status.textContent = "この招待は操作できません。「更新」で状況を確認してください。";
+          return;
+        }
         status.textContent = unconfirmed
           ? actions[unconfirmed.action].operation + "の結果を確認できません。再送せず「更新」で状況を確認してください。"
           : message + "最新の状況を確認できません。更新してご確認ください。";

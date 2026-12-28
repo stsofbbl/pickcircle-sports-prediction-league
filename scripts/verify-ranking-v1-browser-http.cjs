@@ -252,9 +252,10 @@ window.fixture={
 const page='<!doctype html><html lang="ja"><meta charset="utf-8"><link rel="stylesheet" href="/style.css">'+section+'<script src="/setup.js"></script><script src="/sdk.js"></script><script src="/client.js"></script><script src="/service.js"></script><script src="/ranking.js"></script><script src="/harness.js"></script></html>';
 const routes={"/":page,"/style.css":read("styles.css"),"/setup.js":setup,"/sdk.js":fs.readFileSync(process.argv[2],"utf8"),"/client.js":read("js/supabase-client.js"),"/service.js":read("js/data-service.js"),"/ranking.js":enabled,"/harness.js":[harness,
   read("prototypes/club-reinvite/panel.js"),read("tests/support/ranking-reinvite-browser.js")].join("\n")};
-let inFlight=null,consentCalls=0,hideConsentResponse=false;
+let inFlight=null,consentProbe=null,consentCalls=0,closeCalls=0;
 let calls=0,legacySaveCalls=0,saveCalls=0,hideSaveResponse=false,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
 const server=http.createServer(async(req,res)=>{
+ let consent;
  try{
   const url=new URL(req.url,"http://127.0.0.1");
   if(Object.hasOwn(routes,url.pathname)){
@@ -273,6 +274,12 @@ const server=http.createServer(async(req,res)=>{
   const isSave=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_checked_save");
   const isConsent=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/fixture_accept");
   if(isConsent)consentCalls++;
+  if(rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/fixture_cancel"))closeCalls++;
+  consent=isConsent?consentProbe:null;
+  if(consent){
+   consentProbe=null;
+   await consent.before();
+  }
   if(isSave)saveCalls++;
   const probe=isSave?inFlight:null;
   if(probe){
@@ -289,9 +296,13 @@ const server=http.createServer(async(req,res)=>{
    probe.code=upstream.ok?"ok":(await upstream.clone().json()).code;
    if(upstream.ok)await probe.after?.();
   }
-  if(upstream.ok&&((isSave&&hideSaveResponse)||(isConsent&&hideConsentResponse))){
+  if(consent){
+   await consent.after();
+   consent.code=upstream.ok?"ok":(await upstream.clone().json()).code;
+  }
+  if(upstream.ok&&((isSave&&hideSaveResponse)||consent)){
    await upstream.arrayBuffer();
-   if(isConsent)hideConsentResponse=false;else hideSaveResponse=false;
+   if(isSave)hideSaveResponse=false;
    res.writeHead(502,{"Content-Type":"application/json"});
    res.end(JSON.stringify({message:"fixture lost write response"}));return;
   }
@@ -307,7 +318,10 @@ const server=http.createServer(async(req,res)=>{
   res.statusCode=upstream.status;
   for(const key of ["content-type","content-range","range-unit"])if(upstream.headers.has(key))res.setHeader(key,upstream.headers.get(key));
   res.end(Buffer.from(await upstream.arrayBuffer()));
- }catch(_){res.writeHead(502);res.end("local fixture proxy failure");}
+ }catch(error){
+  if(consent)consent.failure=error;
+  res.writeHead(502);res.end("local fixture proxy failure");
+ }
 });
 async function browser(){
  const profile=fs.mkdtempSync(path.join(os.tmpdir(),"ranking-http-chrome-"));
@@ -565,14 +579,61 @@ async function browser(){
   const beforeInvite=saveCalls;
   await a.call("removeMember",club,member.uid);
   await m.call("membershipDenied");
+  // Hold the member's request in the local proxy while another Chrome
+  // profile confirms the opposite choice. No request is replayed.
+  async function competeForInvite(winner,invitation){
+    const beforeConsent=consentCalls,beforeClose=closeCalls;
+    if(winner!=="withdraw")await second.call("prepareDecline");
+    const probe={
+      before:async()=>{
+        if(winner==="withdraw")await a.call("closeInvitation","withdraw",true);
+        if(winner==="cancel")await second.call("closeInvitation","cancel",true);
+      },
+      after:async()=>{
+        if(winner!=="accept")return;
+        await Promise.all([a.call("closeInvitation","withdraw",false),second.call("closeInvitation","cancel",false)]);
+      }
+    };
+    consentProbe=probe;
+    try{
+      await m.call("consentAfterRemoval",winner);
+      if(probe.failure)throw probe.failure;
+      assert.equal(probe.code,winner==="accept"?"ok":"42501");
+      assert.equal(consentCalls,beforeConsent+1,"consent replayed");
+      assert.equal(closeCalls,beforeClose+(winner==="accept"?2:1),"close replayed");
+    }catch(error){
+      throw probe.failure || error;
+    }finally{
+      consentProbe=null;
+    }
+    assert.equal(sql("SELECT decision FROM reinvite.offers WHERE id='"+invitation+"' AND prior_id='"+firstRequest+
+      "' AND closed_at IS NOT NULL;"),winner);
+    assert.equal(sql("SELECT count(*) FROM public.league_join_requests WHERE previous_id='"+firstRequest+"';"),
+      winner==="accept"?"1":"0");
+    assert.equal(sql("SELECT membership_status FROM public.league_members WHERE league_id='"+club+
+      "' AND user_id='"+member.uid+"';"),"removed","invitation granted access before approval");
+    assert.ok(priorApproval()===originalApproval,"prior review changed in race");
+    assert.equal(slot(),retained);
+    if(winner!=="withdraw")await second.call("dismissReturn");
+  }
+  for(const winner of ["withdraw","cancel"]){
+    const closed=await a.call("offerReturn",club);
+    assert.match(closed,/^[0-9a-f-]{36}$/);
+    await competeForInvite(winner,closed);
+    await m.call("membershipDenied");
+    // Prove the cooldown before advancing only this disposable offer's
+    // test clock for the next scenario. No membership or decision is reset.
+    await a.call("verifyNoOffer");
+    assert.equal(sql("UPDATE reinvite.offers SET blocked_until=now()-interval '1 second' WHERE "+
+      "current_database()='yoso_ranking_v1_test' AND id='"+closed+"' AND blocked_until-closed_at=interval '168 hours' RETURNING true;"),"t");
+  }
+  console.log("PASS: withdrawal and decline beat pending HTTP consent, no new request, 168-hour cooldown checked");
   const invitation=await a.call("offerReturn",club);
   assert.match(invitation,/^[0-9a-f-]{36}$/);
   await x.call("rejectWrongRecipient",invitation);
   const beforeConsent=consentCalls;
-  hideConsentResponse=true;
-  await m.call("consentAfterRemoval");
-  assert.equal(hideConsentResponse,false);
-  assert.equal(consentCalls,beforeConsent+1,"consent replayed");
+  await competeForInvite("accept",invitation);
+  console.log("PASS: consent committed before withdrawal and decline, both rejected, recipient receipt and owner privacy verified");
   const pending=await a.call("pendingReturn",club,member.uid);
   assert.match(pending,/^[0-9a-f-]{36}$/);
   assert.notEqual(pending,firstRequest);

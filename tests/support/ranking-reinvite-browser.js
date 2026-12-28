@@ -40,6 +40,21 @@
     await ready();
     check(document.activeElement === control("refresh"), "reinvite recovery focus");
   }
+  async function reconcileRejected(expected) {
+    const message = () => panel.querySelector('[role="status"]').textContent;
+    check(message().includes("この招待は操作できません") && !panel.querySelector("article"), "missing rejection");
+    control("refresh").click();
+    await ready();
+    const notices = {
+      accept: "申請の受付を確認しました。",
+      cancel: "辞退済みであることを確認しました。",
+      unavailable: "この招待は操作できません。最新の一覧をご確認ください。",
+    };
+    check(message() === notices[expected], "incorrect decision after refresh");
+    check(!panel.querySelector("article button") && !control("confirm"), "stale invitation controls");
+    check(panel.textContent.includes("承認待ち") === (expected === "accept"), "pending state mismatch");
+    if (expected !== "accept") check(!panel.querySelector("article"), "obsolete invitation");
+  }
   Object.assign(window.fixture, {
     async offerReturn(leagueId) {
       check(ownerScope().club === leagueId, "wrong selected club");
@@ -55,9 +70,31 @@
       const { error } = await (await YosoSupabase.client()).rpc("fixture_accept", { invitation });
       check(error?.code === "42501", "outsider consent not rejected");
     },
-    async consentAfterRemoval() {
+    async verifyNoOffer() {
+      await show(true);
+      check(panel.textContent.includes("再招待できる人はいません。") && !panel.querySelector("article"), "cooldown not applied");
+    },
+    async prepareDecline() {
+      await show(false);
+      check(control("cancel") && control("accept"), "missing invitation choices");
+    },
+    async closeInvitation(action, wins) {
+      const owner = action === "withdraw";
+      await confirm(action, owner ? "Browser member" : "Fixture Club");
+      if (wins) {
+        check(panel.textContent.includes(owner ? "招待を取り消しました。" : "辞退しました。")
+          && !panel.querySelector("article"), "closed invitation remained actionable");
+      } else {
+        await reconcileRejected(owner ? "unavailable" : "accept");
+      }
+    },
+    async consentAfterRemoval(winner) {
       await show(false);
       await confirm("accept", "Fixture Club");
+      if (winner !== "accept") {
+        await reconcileRejected(winner === "withdraw" ? "unavailable" : "cancel");
+        return;
+      }
       check(panel.textContent.includes("参加申請の結果を確認できません。再送せず") && !control("accept"), "false consent acknowledgement");
       control("refresh").click();
       await ready();

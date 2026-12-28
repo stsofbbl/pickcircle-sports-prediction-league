@@ -256,6 +256,28 @@ test("mobile re-invitations use selected history, explicit consent and a separat
   await t.test("a new profile and reload recover only this account's current invitations and reviews", (t) => resumeFlow(t, chrome));
   await t.test("normal responses", (t) => mobileFlow(t, chrome, false));
   await t.test("lost responses and delayed commits", (t) => mobileFlow(t, chrome, true));
+  for (const otherDecision of ["accept", "cancel"]) {
+    await t.test("recipient sees the confirmed decision from another device: " + otherDecision, async (t) => {
+      const { db, first } = twoClubFixture(t);
+      const invitation = actor(db, owner, issue(first));
+      const action = otherDecision === "accept" ? "cancel" : "accept";
+      await visit(chrome, { owner: false, width: 320, action, otherDecision, loseReceipt: true,
+        target: actor(db, member, "SELECT club_name FROM reinvite.inbox()") }, (name, args) => {
+        if (name === "recipient_panel") {
+          return JSON.parse(actor(db, member, "SELECT coalesce(json_agg(r),'[]') FROM reinvite.recipient_panel() r"));
+        }
+        assert.equal(args.key, invitation);
+        if (name === "receipt") return actor(db, member, receipt(invitation));
+        assert.equal(name, action);
+        const operations = { accept, cancel };
+        actor(db, member, operations[otherDecision](invitation));
+        expectFailure(db, member, operations[action](invitation));
+        return null;
+      });
+      assert.equal(Boolean(actor(db, owner, pending)), otherDecision === "accept");
+      assert.equal(actor(db, member, membership), "");
+    });
+  }
 });
 
 function twoClubFixture(t) {

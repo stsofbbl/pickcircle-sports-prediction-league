@@ -3,7 +3,7 @@ const { browseFixture, clubAppRoutes } = require("./club-browser.cjs");
 const { read } = require("./club-fixture.cjs");
 
 // Runs in an isolated profile. The server selects the role, never the page.
-async function exercise({ owner, action, width, target, loseReceipt, unresolved, expected: snapshot }) {
+async function exercise({ owner, action, width, target, loseReceipt, unresolved, otherDecision, expected: snapshot }) {
   async function send(name, args = {}) {
     const response = await fetch("/rpc", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ name, args }),
@@ -79,7 +79,13 @@ async function exercise({ owner, action, width, target, loseReceipt, unresolved,
       await ready();
       check(document.activeElement === root.querySelector('[data-action="refresh"]'), "lost focus after reconciliation");
       const verified = { offer: "送信済みの招待", accept: "申請の受付", cancel: "辞退済み", withdraw: "取消済み" };
-      check(root.querySelector('[role="status"]').innerText.includes(unresolved ? "前回の操作結果は確認できません" : verified[action]), "receipt not reconciled");
+      check(root.querySelector('[role="status"]').innerText.includes(unresolved ? "前回の操作結果は確認できません" : verified[otherDecision || action]), "receipt not reconciled");
+    }
+    if (otherDecision) {
+      check(!root.innerText.includes(expected[action]), "reported attempted action as successful");
+      check(!root.querySelector("article button"), "obsolete invitation action");
+      check(root.innerText.includes("承認待ち") === (otherDecision === "accept"), "other device decision mismatch");
+      return await send("done", { result: "pass" });
     }
     const remaining = [...root.querySelectorAll("article")].find((item) => item.innerText.includes(target));
     if (action === "offer") {
