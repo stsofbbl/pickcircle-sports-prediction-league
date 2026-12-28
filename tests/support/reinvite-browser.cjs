@@ -70,8 +70,14 @@ async function exercise({ owner, action, width, target, loseReceipt, unresolved,
     check(root.innerText.includes(loseReceipt ? "確認できません" : expected[action]), "unexpected result");
     if (loseReceipt) {
       check(!root.innerText.includes(expected[action]), "false success");
+      const outcome = { offer: "再招待", accept: "参加申請", cancel: "辞退", withdraw: "取り消し" };
+      check(root.innerText.includes(outcome[action] + "の結果を確認できません") &&
+        root.innerText.includes("再送せず「更新」"), "missing action-specific recovery");
+      check(document.activeElement === root.querySelector('[data-action="refresh"]') &&
+        root.scrollWidth <= root.clientWidth, "recovery focus or overflow");
       press(root.querySelector('[data-action="refresh"]'));
       await ready();
+      check(document.activeElement === root.querySelector('[data-action="refresh"]'), "lost focus after reconciliation");
       const verified = { offer: "送信済みの招待", accept: "申請の受付", cancel: "辞退済み", withdraw: "取消済み" };
       check(root.querySelector('[role="status"]').innerText.includes(unresolved ? "前回の操作結果は確認できません" : verified[action]), "receipt not reconciled");
     }

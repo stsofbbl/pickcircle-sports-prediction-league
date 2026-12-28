@@ -14,21 +14,25 @@ function mountReinvite(root, { owner, call, isCurrent = () => true, signal }) {
   });
   const actions = {
     offer: {
+      operation: "再招待",
       verified: "送信済みの招待を確認しました。",
       label: "再招待", confirm: "招待を送る", success: "再招待しました。",
       explanation: "本人が申請し、管理者が承認すると参加できます。",
     },
     withdraw: {
+      operation: "取り消し",
       label: "招待を取り消す", confirm: "取り消す", success: "招待を取り消しました。",
       verified: "取消済みであることを確認しました。",
       explanation: "この招待は使えなくなります。このクラブからは7日間、この人を再招待できません。",
     },
     accept: {
+      operation: "参加申請",
       verified: "申請の受付を確認しました。",
       label: "参加を申請", confirm: "申請する", success: "参加申請を受け付けました。",
       explanation: "申請後は管理者の承認が必要です。",
     },
     cancel: {
+      operation: "辞退",
       verified: "辞退済みであることを確認しました。",
       label: "辞退", confirm: "辞退する", success: "招待を辞退しました。",
       explanation: "この招待は使えなくなります。このクラブからは7日間、再招待されません。",
@@ -140,6 +144,7 @@ function mountReinvite(root, { owner, call, isCurrent = () => true, signal }) {
 
   async function load(write) {
     if (!valid()) return;
+    const restoreFocus = Boolean(write) || document.activeElement === refresh;
     busy = true;
     root.setAttribute("aria-busy", "true");
     status.textContent = write ? "処理中…" : "確認中…";
@@ -173,13 +178,17 @@ function mountReinvite(root, { owner, call, isCurrent = () => true, signal }) {
       render(rows);
       status.textContent = message;
     } catch {
-      if (valid()) status.textContent = message + "最新の状況を確認できません。更新してご確認ください。";
+      if (valid()) {
+        status.textContent = unconfirmed
+          ? actions[unconfirmed.action].operation + "の結果を確認できません。再送せず「更新」で状況を確認してください。"
+          : message + "最新の状況を確認できません。更新してご確認ください。";
+      }
     } finally {
       if (valid()) {
         busy = false;
         refresh.disabled = false;
         root.setAttribute("aria-busy", "false");
-        if (write) refresh.focus();
+        if (restoreFocus && document.activeElement === document.body) refresh.focus();
       }
     }
   }

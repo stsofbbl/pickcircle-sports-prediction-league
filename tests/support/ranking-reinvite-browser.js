@@ -1,0 +1,77 @@
+// Loaded only by the local authenticated Chrome fixture, after the real panel.
+// The display mode never selects credentials. Each RPC uses this profile's SDK.
+(() => {
+  const panel = document.body.appendChild(document.createElement("aside"));
+  const control = action => panel.querySelector('[data-action="' + action + '"]');
+  const ready = () => until(() => panel.getAttribute("aria-busy") === "false", "reinvite");
+  let session;
+  async function rpc(name, args) {
+    const client = await YosoSupabase.client();
+    const { data, error } = await client.rpc("fixture_" + name, args);
+    if (error) throw error;
+    return data;
+  }
+  async function show(owner) {
+    session?.abort();
+    session = new AbortController();
+    await mountReinvite(panel, { owner, signal: session.signal, call(name, key) {
+      if (name === "owner_panel") return rpc(name, { club: onlineLeagueId });
+      if (name === "recipient_panel") return rpc(name, {});
+      if (name === "offer") return rpc(name, { prior: key });
+      if (name === "withdraw" || name === "cancel") {
+        return rpc("cancel", { invitation: key, withdraw: name === "withdraw" });
+      }
+      return rpc(name, { invitation: key });
+    } });
+  }
+  async function confirm(action, expectedName) {
+    const cards = panel.querySelectorAll("article");
+    check(cards.length === 1 && cards[0].querySelector("strong").textContent === expectedName, "unexpected candidate");
+    control(action).click();
+    check(document.activeElement === control("back") && control("confirm"), "missing explicit confirmation");
+    control("confirm").click();
+    await ready();
+    check(document.activeElement === control("refresh"), "reinvite recovery focus");
+  }
+  Object.assign(window.fixture, {
+    async offerReturn() {
+      await show(true);
+      await confirm("offer", "Browser member");
+      check(panel.textContent.includes("再招待しました。") && control("withdraw"), "offer not sent");
+      const rows = await rpc("owner_panel", { club: onlineLeagueId });
+      return rows[0].invitation;
+    },
+    async rejectWrongRecipient(invitation) {
+      await show(false);
+      check(panel.textContent.includes("再招待や申請状況はありません。"), "outsider saw invitation");
+      const { error } = await (await YosoSupabase.client()).rpc("fixture_accept", { invitation });
+      check(error?.code === "42501", "outsider consent not rejected");
+    },
+    async consentAfterRemoval() {
+      await show(false);
+      await confirm("accept", "Fixture Club");
+      check(panel.textContent.includes("参加申請の結果を確認できません。再送せず") && !control("accept"), "false consent acknowledgement");
+      control("refresh").click();
+      await ready();
+      check(panel.textContent.includes("申請の受付を確認しました。") && panel.textContent.includes("承認待ち")
+        && !control("accept") && !control("cancel"), "consent receipt not reconciled");
+    },
+    async pendingReturn(leagueId, userId) {
+      const rows = await YosoDataService.league.listPendingJoinRequests({ leagueId });
+      check(rows.length === 1 && rows[0].requester_id === userId, "expected one pending return");
+      return rows[0].request_id;
+    },
+    returnToPrediction() {
+      check(document.activeElement === control("refresh"), "lost invitation focus");
+      button("refresh").focus();
+    },
+    async verifyApprovedReturn() {
+      await show(false);
+      check(panel.textContent.includes("参加中 ・ 承認日時") && !control("accept"), "approved return missing");
+    },
+    dismissReturn() {
+      session.abort();
+      check(!panel.textContent, "invitation retained");
+    }
+  });
+})();

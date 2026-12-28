@@ -250,8 +250,9 @@ window.fixture={
 };
 `;
 const page='<!doctype html><html lang="ja"><meta charset="utf-8"><link rel="stylesheet" href="/style.css">'+section+'<script src="/setup.js"></script><script src="/sdk.js"></script><script src="/client.js"></script><script src="/service.js"></script><script src="/ranking.js"></script><script src="/harness.js"></script></html>';
-const routes={"/":page,"/style.css":read("styles.css"),"/setup.js":setup,"/sdk.js":fs.readFileSync(process.argv[2],"utf8"),"/client.js":read("js/supabase-client.js"),"/service.js":read("js/data-service.js"),"/ranking.js":enabled,"/harness.js":harness};
-let inFlight=null;
+const routes={"/":page,"/style.css":read("styles.css"),"/setup.js":setup,"/sdk.js":fs.readFileSync(process.argv[2],"utf8"),"/client.js":read("js/supabase-client.js"),"/service.js":read("js/data-service.js"),"/ranking.js":enabled,"/harness.js":[harness,
+  read("prototypes/club-reinvite/panel.js"),read("tests/support/ranking-reinvite-browser.js")].join("\n")};
+let inFlight=null,consentCalls=0,hideConsentResponse=false;
 let calls=0,legacySaveCalls=0,saveCalls=0,hideSaveResponse=false,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
 const server=http.createServer(async(req,res)=>{
  try{
@@ -270,6 +271,8 @@ const server=http.createServer(async(req,res)=>{
   const isCreate=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_create_draft");
   if(isCreate)createCalls++;
   const isSave=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/ranking_v1_api_checked_save");
+  const isConsent=rest&&req.method==="POST"&&url.pathname.endsWith("/rpc/fixture_accept");
+  if(isConsent)consentCalls++;
   if(isSave)saveCalls++;
   const probe=isSave?inFlight:null;
   if(probe){
@@ -286,11 +289,11 @@ const server=http.createServer(async(req,res)=>{
    probe.code=upstream.ok?"ok":(await upstream.clone().json()).code;
    if(upstream.ok)await probe.after?.();
   }
-  if(isSave&&hideSaveResponse&&upstream.ok){
+  if(upstream.ok&&((isSave&&hideSaveResponse)||(isConsent&&hideConsentResponse))){
    await upstream.arrayBuffer();
-   hideSaveResponse=false;
+   if(isConsent)hideConsentResponse=false;else hideSaveResponse=false;
    res.writeHead(502,{"Content-Type":"application/json"});
-   res.end(JSON.stringify({message:"fixture lost save response"}));return;
+   res.end(JSON.stringify({message:"fixture lost write response"}));return;
   }
   if(isCreate&&hideCreateResponse&&upstream.ok){
    // A real committed RPC succeeded; only its local proxy response is replaced.
@@ -378,7 +381,7 @@ async function browser(){
   assert.equal(await a.call("canCreate"),true);assert.equal(await m.call("canCreate"),false);
   await x.call("enter","クラブ所属を確認できません");
   assert.equal(await x.call("canCreate"),false);
-  const name="Browser E2E "+randomUUID().slice(0,8),deadline=new Date(Date.now()+45000).toISOString();
+  const name="Browser E2E "+randomUUID().slice(0,8),deadline=new Date(Date.now()+60000).toISOString();
   await a.call("create",name,deadline);await a.call("open");
   const ids=await a.call("ids");assert.equal(ids.length,4);
   await m.call("leave");await m.call("enter",name);
@@ -525,28 +528,70 @@ async function browser(){
   const slot=()=>sql("SELECT submission_slot FROM ranking_v1_private.prediction_players WHERE user_id='"+member.uid+"' AND league_id='"+club+"';");
   const retained=slot();
   assert.match(retained,/^[1-9][0-9]*$/);
+  let firstRequest;
   const beforeRejoin=saveCalls;
   await race({
     before:()=>a.call("removeMember",club,member.uid),
     message:"クラブの所属・権限を確認してから",code:"42501",order:other,
     recover:async()=>{
-      const request=await m.call("requestReturn",club);
-      await m.call("cannotSelfApprove",request);
+      firstRequest=await m.call("requestReturn",club);
+      await m.call("cannotSelfApprove",firstRequest);
       await m.call("deniedWhilePending",name);
-      await a.call("approveReturn",club,member.uid,request);
+      await a.call("approveReturn",club,member.uid,firstRequest);
     }
   });
-  await second.call("conflictSave",ids);
-  await second.call("verifyOrder","取得時の提出内容と同じです",other);
-  assert.equal(saveCalls,beforeRejoin+2,"denied or stale request replayed");
-  assert.equal(slot(),retained);
-  await second.call("save",ids);
-  await m.call("verifyOrder","取得時の提出内容と同じです",ids);
-  await m.call("save",other);
-  assert.equal(saveCalls,beforeRejoin+4);
-  assert.equal(legacySaveCalls,0);
-  assert.equal(slot(),retained);
+  async function checkRestoredEdit(beforeConflict){
+    await second.call("conflictSave",ids);
+    await second.call("verifyOrder","取得時の提出内容と同じです",other);
+    assert.equal(saveCalls,beforeConflict+1,"denied or stale request replayed");
+    assert.equal(slot(),retained);
+    await second.call("save",ids);
+    await m.call("verifyOrder","取得時の提出内容と同じです",ids);
+    await m.call("save",other);
+    assert.equal(saveCalls,beforeConflict+3);
+    assert.equal(legacySaveCalls,0);
+    assert.equal(slot(),retained);
+  }
+  await checkRestoredEdit(beforeRejoin+1);
   console.log("PASS: in-flight membership removal, denied self-approval and pending read, owner approval, old profile rejected, fresh edits retain slot");
+  // The member now has an approved request. Require an owner invitation,
+  // explicit recipient consent and a new review before restoring access.
+  await second.call("verifyOrder","取得時の提出内容と同じです",other);
+  assert.match(firstRequest,/^[0-9a-f-]{36}$/);
+  const priorApproval=()=>sql("SELECT to_jsonb(r) FROM public.league_join_requests r WHERE id='"+firstRequest+
+    "' AND status='approved' AND reviewed_at IS NOT NULL AND reviewed_by='"+owner.uid+"';");
+  const originalApproval=priorApproval();
+  assert.ok(originalApproval,"prior review missing");
+  const beforeInvite=saveCalls;
+  await a.call("removeMember",club,member.uid);
+  await m.call("membershipDenied");
+  const invitation=await a.call("offerReturn");
+  assert.match(invitation,/^[0-9a-f-]{36}$/);
+  await x.call("rejectWrongRecipient",invitation);
+  const beforeConsent=consentCalls;
+  hideConsentResponse=true;
+  await m.call("consentAfterRemoval");
+  assert.equal(hideConsentResponse,false);
+  assert.equal(consentCalls,beforeConsent+1,"consent replayed");
+  const pending=await a.call("pendingReturn",club,member.uid);
+  assert.match(pending,/^[0-9a-f-]{36}$/);
+  assert.notEqual(pending,firstRequest);
+  const successor=()=>sql("SELECT status FROM public.league_join_requests WHERE id='"+pending+
+    "' AND previous_id='"+firstRequest+"' AND requester_id='"+member.uid+"' AND league_id='"+club+"';");
+  assert.equal(successor(),"pending");
+  assert.ok(priorApproval()===originalApproval,"prior review changed on consent");
+  await m.call("cannotSelfApprove",pending);
+  await m.call("returnToPrediction");
+  await m.call("deniedWhilePending",name);
+  await a.call("approveReturn",club,member.uid,pending);
+  assert.equal(successor(),"approved");
+  assert.ok(priorApproval()===originalApproval,"prior review changed on approval");
+  await m.call("verifyApprovedReturn");
+  for(const profile of [a,m,x])await profile.call("dismissReturn");
+  await m.call("verifyOrder","取得時の提出内容と同じです",other);
+  await checkRestoredEdit(beforeInvite);
+  assert.equal(consentCalls,beforeConsent+1);
+  console.log("PASS: authenticated reinvite panel, outsider denied, lost consent receipt recovered once, approval, stale profile rejected, same slot");
   await m.call("verifyStatus",name,"提出済み");
   console.log("PASS: member catalog refreshed after own save, independent of owner submission");
   const privateText=await m.call("text");assert.ok(privateText.includes("他の会員の予想は締切まで非公開"));assert.ok(!privateText.includes("Browser owner")&&!privateText.includes("暫定"));

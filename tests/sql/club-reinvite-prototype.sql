@@ -2,7 +2,13 @@
 \set ON_ERROR_STOP on
 -- One atomic DO block, even if pasted outside the test transaction.
 DO $fixture$ BEGIN
-  IF current_database() <> 'club_reinvite_test' OR to_regclass('pg_temp.club_reinvite_fixture') IS NULL THEN
+  IF to_regclass('pg_temp.club_reinvite_fixture') IS NULL OR NOT (
+    current_database()='club_reinvite_test' OR (
+      current_database()='yoso_ranking_v1_test'
+      AND current_setting('yoso.http_fixture',true) IS NOT DISTINCT FROM 'on'
+      AND to_regrole('yoso_ranking_authenticator') IS NOT NULL
+    )
+  ) THEN
     RAISE EXCEPTION 'fixture database required';
   END IF;
 

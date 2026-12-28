@@ -43,7 +43,11 @@ SQL
 # Add the page and status RPCs only to the disposable HTTP fixture after the pinned checks.
 # Load before PostgREST builds its schema cache. The workflow drops the test DB on exit.
 # Reuse the same membership request and review SQL as the isolated rejoin tests.
-node -e 'process.stdout.write(require("./tests/support/ranking-rejoin.cjs").joinRequestSql())' |
+{
+  echo "SET LOCAL yoso.http_fixture='on'; CREATE TEMP TABLE club_reinvite_fixture() ON COMMIT DROP;"
+  node -e 'process.stdout.write(require("./tests/support/ranking-rejoin.cjs").joinRequestSql())'
+  cat tests/sql/club-reinvite-prototype.sql tests/sql/ranking-reinvite-http.sql
+} |
   sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f -
 sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-v1-pages-candidate.sql
 sudo -u postgres psql -X -1 -v ON_ERROR_STOP=1 -d "$db" -f - < tests/sql/ranking-hold-status.sql
