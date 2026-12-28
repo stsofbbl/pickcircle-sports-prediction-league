@@ -18,7 +18,8 @@ function pendingWrite(name) {
     results: { matches: [] }, config: { teamMeta: Object.fromEntries(teams.map(team => [team, {}])) },
   });
   const ctx = vm.createContext({
-    state: { event: event() }, console, AUTH_DEFAULT_IDLE_TIMEOUT_MINUTES: 30, onlineLeagueId: "club", onlineKoshienContextVersion: 0,
+    state: { event: event() }, console, AUTH_DEFAULT_IDLE_TIMEOUT_MINUTES: 30, onlineLeagueId: "club", onlineKoshienScopeVersion: 0, koshienAdminFinalizeBusy: false,
+    isOnlineKoshienStartRoundLocked: () => false, loadedKoshienOnlineEventId: "cup", loadedKoshienResultRevision: "r1",
     onlineLeagueMembers: [{ userId: "former", displayName: "Former member" }],
     onlineLeagueAdminSaving: false, onlineLeagueAdminMessage: "",
     window: { confirm: () => true, YosoKoshienResults: { clearOfficialAdvancement: () => ({ ok: true }) },
@@ -34,8 +35,8 @@ function pendingWrite(name) {
     koshienStartRoundCounts: () => ({ 1: 34, 2: 15 }),
     ensureKoshienGameMultiplierDraft: () => Object.fromEntries(teams.map(t => [t, 3])),
     koshienStartRoundsSaving: false, koshienGameMultipliersSaving: false,
-    koshienMatchById: () => match, koshienRoundLabel: () => "R1", koshienLaterPhaseView: { loadedFromDb: true, rounds: { revenge: { version: 1 } } },
-    koshienPhase2DraftView: { canViewerPick: true, currentTurn: { pickNo: 2 } },
+    koshienMatchById: () => match, koshienRoundLabel: () => "R1", koshienLaterPhaseView: { eventId: "cup", loadedFromDb: true, rounds: { revenge: { version: 1 } } },
+    koshienPhase2DraftView: { eventId: "cup", canViewerPick: true, currentTurn: { pickNo: 2 } },
     koshienLaterAdminSaving: "", koshienPhase2DraftSaving: false, koshienLaterPhaseSaving: false,
     createKoshienPhase2RequestId: () => "request",
     applyKoshienLaterPhaseResponse() { calls++; }, applyKoshienPhase2DraftResponse() { calls++; },
@@ -49,8 +50,18 @@ function pendingWrite(name) {
     saveLocalStateOnly() {}, syncActiveEvent() {}, refreshClubPathwayData() {},
     readOnlineAuthUser() { calls++; return true; }, loadKoshienOnlineState() { calls++; },
   });
-  for (const fn of [name, "refreshAfterLaterPhaseChange"]) {
-    const start = app.indexOf("async function " + fn + "(");
+  for (const [start, end] of [
+    ["function captureOnlineKoshienScope(", "async function saveKoshienOnlineNow("],
+    ["function koshienResultOperationBusy(", "async function finalizeKoshienOnlineAsAdmin("],
+    ["function onlineLeagueAdminBusy(", "async function changeLeagueAdminRole("],
+  ]) {
+    const a = app.indexOf(start);
+    const b = app.indexOf(end, a);
+    assert.ok(a >= 0 && b > a);
+    vm.runInContext(app.slice(a, b), ctx);
+  }
+  {
+    const start = app.indexOf("async function " + name + "(");
     assert.ok(start >= 0);
     vm.runInContext(app.slice(start, app.indexOf("\n}", start) + 2), ctx);
   }
@@ -61,7 +72,7 @@ function pendingWrite(name) {
   const task = ctx[name](name === "saveKoshienLaterChoice" ? "revenge" : button);
   assert.equal(calls, 1, "request started");
   ctx.viewer = "B";
-  ctx.onlineKoshienContextVersion++;
+  ctx.onlineKoshienScopeVersion++;
   ctx.state = { event: event() };
   ctx.onlineLeagueAdminMessage = "";
   return { task, ctx, event, calls: () => calls, resolve, reject };

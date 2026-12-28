@@ -14,7 +14,7 @@ function installRanking({ width }) {
   window.alert = () => {};
   let approved = false;
   window.confirm = () => approved;
-  window.YosoSupabase = { config: () => ({ activeLeagueId: "club" }), hasConfig: () => true };
+  window.YosoSupabase = { config: () => ({ url: "https://fixture.invalid", activeLeagueId: "club" }), hasConfig: () => true };
   window.YosoDataService = {
     isAuthEnabled: () => true, shouldAutoSaveKoshien: () => true,
     auth: { currentUser: async () => user },
@@ -104,8 +104,37 @@ function installRanking({ width }) {
       choose("one");
       for (let i = 0; i < 100 && select.disabled; i++) await pause();
       check(!scores.hidden && scores.textContent.includes("11.6"), "retry");
+      // The integration workspace also owns explicitly scoped local formats.
+      check(activateScopedLocalWorkspace({ league_id: "club" }), "local workspace");
+      const player = "Former member";
+      const local = createEvent("rankingOdds", [player], { name: "端末の順位予想" });
+      local.status = "finalized";
+      local.resultFlow.status = "finalized";
+      local.predictions[player].picks[0] = local.results.finalTop4[0] = "Team";
+      local.predictions[player].odds[0] = 2;
+      scopedLocalWorkspace.ids.add(local.id);
+      state.events.push(local);
+      render();
+      check(select.querySelector('option[value="' + local.id + '"]').textContent.includes("端末内のみ"), "local choice label");
+      const beforeLocal = loads.length;
+      choose(local.id);
+      check(select.value === local.id && !scores.hidden && loads.length === beforeLocal
+        && scores.textContent.includes(formatScore(templates.rankingOdds.basePoints[0] * 2))
+        && state.participants.length === 1 && state.participants[0] === player, "local ranking in club");
+      const saved = JSON.parse(localStorage.getItem(scopedLocalWorkspace.key));
+      check(saved.events.length === 1 && saved.events[0].id === local.id
+        && Object.keys(saved.events[0].predictions).join() === player, "only original local roster persisted");
+      choose("failed");
+      for (let i = 0; i < 100 && select.disabled; i++) await pause();
+      check(scores.hidden && select.value === "" && els.homeTotalScore.textContent === "—", "failed online load from local");
+      choose(local.id);
+      check(select.value === local.id && !scores.hidden, "explicit local return");
+      choose("one");
+      for (let i = 0; i < 100 && select.disabled; i++) await pause();
+      check(select.value === "one" && !scores.hidden && scores.textContent.includes("11.6")
+        && loads.length === beforeLocal + 2, "return to exact online ranking");
       await handleSupabaseAuthEvent("SIGNED_OUT");
-      check(scores.hidden && !select.textContent.includes("決勝"), "signed out");
+      check(scores.hidden && !select.textContent.includes("決勝") && !select.textContent.includes("端末の順位予想"), "signed out");
       return done("pass");
     } catch (error) {
       return done(error.message);
