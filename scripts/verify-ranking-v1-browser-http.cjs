@@ -245,13 +245,14 @@ window.fixture={
  async finalize(ids){await action("close",()=>!!button("review-result"));fill("result",ids);await action("review-result",()=>!!button("finalize"));await action("finalize",()=>root.textContent.includes("ランキング"));return root.textContent;},
  async membershipDenied(){await action("refresh",()=>root.textContent.includes("所属・権限"));check(!root.textContent.includes("Browser team"),"revoked member retained view");return true;},
  async leave(){pageId="home";renderPage();check(section.hidden&&root.textContent==="","navigation retained data");pageId="active";renderPage();return true;},
- async logout(){YosoRankingV1.invalidate();const c=await YosoSupabase.client();await c.auth.signOut();onlineKoshienCatalog={scope:"current",rows:[{id:"old-event"}],busy:true,error:"",truncated:false};const sequence=onlineKoshienCatalogSequence;applyOnlineAuthUser(null);renderPage();check(section.hidden&&root.textContent==="","logout retained data");check(onlineKoshienCatalogSequence===sequence+1&&onlineKoshienCatalog.scope===""&&onlineKoshienCatalog.rows.length===0&&!onlineKoshienCatalog.busy,"logout retained Koshien catalog");return true;},
+ async logout(options){YosoRankingV1.invalidate();const c=await YosoSupabase.client();const {error}=await c.auth.signOut(options);check(!error,"logout failed");onlineKoshienCatalog={scope:"current",rows:[{id:"old-event"}],busy:true,error:"",truncated:false};const sequence=onlineKoshienCatalogSequence;applyOnlineAuthUser(null);renderPage();check(section.hidden&&root.textContent==="","logout retained data");check(onlineKoshienCatalogSequence===sequence+1&&onlineKoshienCatalog.scope===""&&onlineKoshienCatalog.rows.length===0&&!onlineKoshienCatalog.busy,"logout retained Koshien catalog");return true;},
  text(){return root.textContent;},canCreate(){return !!button("new-draft");},visible(){return !section.hidden;}
 };
 `;
 const page='<!doctype html><html lang="ja"><meta charset="utf-8"><link rel="stylesheet" href="/style.css">'+section+'<script src="/setup.js"></script><script src="/sdk.js"></script><script src="/client.js"></script><script src="/service.js"></script><script src="/ranking.js"></script><script src="/harness.js"></script></html>';
 const routes={"/":page,"/style.css":read("styles.css"),"/setup.js":setup,"/sdk.js":fs.readFileSync(process.argv[2],"utf8"),"/client.js":read("js/supabase-client.js"),"/service.js":read("js/data-service.js"),"/ranking.js":enabled,"/harness.js":[harness,
   read("prototypes/club-reinvite/panel.js"),read("tests/support/ranking-reinvite-browser.js")].join("\n")};
+let receiptProbe=null;
 let inFlight=null,consentProbe=null,consentCalls=0,closeCalls=0;
 let calls=0,legacySaveCalls=0,saveCalls=0,hideSaveResponse=false,createCalls=0,hideCreateResponse=false,hiddenCreateId=null;
 const server=http.createServer(async(req,res)=>{
@@ -289,6 +290,18 @@ const server=http.createServer(async(req,res)=>{
   }
   if(rest&&url.pathname.endsWith("/rpc/ranking_v1_api_save"))legacySaveCalls++;
   const upstream=await fetch((auth?authBase:base)+url.pathname.slice(8)+url.search,{method:req.method,headers,...(["GET","HEAD"].includes(req.method)?{}:{body:Buffer.concat(chunks)}),signal:AbortSignal.timeout(10000)});
+  if(receiptProbe&&rest&&url.pathname.endsWith("/rpc/fixture_receipt")){
+   const probe=receiptProbe;
+   receiptProbe=null;
+   try{
+    assert.ok(upstream.ok);
+    assert.equal(await upstream.json(),"cancel");
+    await probe.logout();
+    probe.completed=true;
+   }catch(error){probe.failure=error;}
+   res.writeHead(502,{"Content-Type":"application/json"});
+   res.end(JSON.stringify({message:"fixture delayed receipt failure"}));return;
+  }
   if(inFlight&&rest&&url.pathname.endsWith("/rpc/ranking_v1_api_write_status")&&upstream.ok){
    inFlight.ready=(await upstream.clone().json()).paused===false;
   }
@@ -629,10 +642,35 @@ async function browser(){
     assert.equal(slot(),retained);
     if(winner!=="withdraw")await second.call("dismissReturn");
   }
+  // Only this profile signs out. Other members still need their original sessions.
+  async function checkSignedOutReceipt(){
+    const beforeConsent=consentCalls,beforeClose=closeCalls;
+    const probe={logout:()=>x.call("logoutPendingReceipt")};
+    receiptProbe=probe;
+    try{
+      await x.call("acceptAfterDecline");
+      assert.ok(probe.completed);
+    }catch(error){
+      throw probe.failure || error;
+    }finally{
+      receiptProbe=null;
+    }
+    assert.equal(consentCalls,beforeConsent+1);
+    assert.equal(closeCalls,beforeClose);
+    assert.equal(sql("SELECT count(*) FROM public.league_join_requests WHERE previous_id='"+firstRequest+"';"),"0");
+    assert.ok(priorApproval()===originalApproval && slot()===retained);
+    await x.call("login",outsider.email,outsider.password,outsider.uid);
+    console.log("PASS: local logout before receipt HTTP 502, late error discarded without retry or new request");
+  }
   for(const winner of ["withdraw","cancel"]){
     const closed=await a.call("offerReturn",club);
     assert.match(closed,/^[0-9a-f-]{36}$/);
+    if(winner==="cancel"){
+      await x.call("login",member.email,member.password,member.uid);
+      await x.call("prepareDecline");
+    }
     await competeForInvite(winner,closed);
+    if(winner==="cancel")await checkSignedOutReceipt();
     await m.call("membershipDenied");
     // Prove the cooldown before advancing only this disposable offer's
     // test clock for the next scenario. No membership or decision is reset.

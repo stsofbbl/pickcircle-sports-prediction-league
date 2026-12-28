@@ -4,12 +4,16 @@
   const panel = document.body.appendChild(document.createElement("aside"));
   const control = action => panel.querySelector('[data-action="' + action + '"]');
   const ready = () => until(() => panel.getAttribute("aria-busy") === "false", "reinvite");
-  let session, delayedReceipt;
+  const panelCleared = () => !panel.childNodes.length && !panel.hasAttribute("aria-busy");
+  let session, delayedReceipt, receiptFailedAfterLogout;
   const rpcNames = [];
   async function rpc(name, args) {
     const client = await YosoSupabase.client();
     rpcNames.push(name);
     const { data, error } = await client.rpc("fixture_" + name, args);
+    if (name === "receipt" && error?.message === "fixture delayed receipt failure") {
+      receiptFailedAfterLogout = session.signal.aborted;
+    }
     if (error) throw error;
     return data;
   }
@@ -112,6 +116,23 @@
       check(panel.textContent.includes("申請の受付を確認しました。") && panel.textContent.includes("承認待ち")
         && !control("accept") && !control("cancel"), "consent receipt not reconciled");
     },
+    async logoutPendingReceipt() {
+      check(panel.getAttribute("aria-busy") === "true" && !session.signal.aborted, "no pending receipt");
+      await window.fixture.logout({ scope: "local" });
+      check(session.signal.aborted && panelCleared(), "logout retained panel");
+    },
+    async acceptAfterDecline() {
+      await confirm("accept", "Fixture Club");
+      check(panel.textContent.includes("この招待は操作できません"), "expected earlier decline");
+      const beforeRefresh = rpcNames.length;
+      receiptFailedAfterLogout = undefined;
+      control("refresh").click();
+      await until(() => receiptFailedAfterLogout !== undefined, "failed receipt after logout");
+      await sleep(0);
+      check(receiptFailedAfterLogout && panelCleared(),
+        "late error changed signed-out panel");
+      check(rpcNames.slice(beforeRefresh).join() === "receipt", "follow-up after logout");
+    },
     async prepareDelayedReceipt() {
       // Delay only delivery to the panel, after the real SDK has read the receipt.
       delayedReceipt = Promise.withResolvers();
@@ -132,7 +153,7 @@
         await until(() => "decision" in delayedReceipt, "receipt from prior account");
         check(delayedReceipt.decision === "accept", "missing prior account receipt");
         await window.fixture.login(email, password, uid);
-        check(!panel.textContent && !panel.hasAttribute("aria-busy"), "prior account panel retained");
+        check(panelCleared(), "prior account panel retained");
         await show(false);
         check(panel.textContent.includes("再招待や申請状況はありません。"), "new account saw invitation");
         check(await rpc("receipt", { invitation }) === null, "receipt visible after switch");
