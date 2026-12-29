@@ -8,7 +8,7 @@ const root = path.resolve(__dirname, "..");
 const migration = fs.readFileSync(path.join(root, "supabase", "migrations", "20260726150000_add_club_membership_workflow.sql"), "utf8");
 const serviceSource = fs.readFileSync(path.join(root, "js", "data-service.js"), "utf8");
 
-function loadService(client) {
+function loadService(client, source = serviceSource) {
   const window = {
     location: { href: "https://example.test/?league=g-unit-koshien-2026" },
     YosoSupabase: {
@@ -18,7 +18,7 @@ function loadService(client) {
       sessionUser: async () => ({ id: "user-id", email: "member@example.test", user_metadata: { display_name: "Member" } }),
     },
   };
-  vm.runInNewContext(serviceSource, { console: { ...console, warn() {} }, window });
+  vm.runInNewContext(source, { console: { ...console, warn() {} }, window });
   return window.YosoDataService;
 }
 
@@ -126,6 +126,39 @@ test("club search rejects fewer than two characters before calling the API", asy
   assert.equal(calls.length, 0);
 });
 
+test("scoped review rejects mixed or malformed queues and never retries on the legacy endpoint", async () => {
+  const uuid = n => "00000000-0000-4000-8000-" + String(n).padStart(12, "0");
+  const leagueId = uuid(1);
+  const row = { league_id: leagueId, request_id: uuid(2), review_key: uuid(3), reviewable: true };
+  const calls = [];
+  let reply;
+  const client = { rpc: async name => { calls.push(name); return reply; } };
+  assert.equal(loadService(client).league.scopedReviews, false);
+  const { league } = loadService(client, serviceSource.replace("const scopedReviews = false;", "const scopedReviews = true;"));
+  for (const data of [null, [row, row], [row, { ...row, request_id: uuid(4) }],
+    [{ ...row, league_id: uuid(5) }], [{ ...row, reviewable: "true" }],
+    [{ ...row, review_key: [uuid(4)] }], [{ request_id: uuid(2), requester_id: uuid(4) }]]) {
+    reply = { data };
+    await assert.rejects(league.listPendingJoinRequests({ leagueId }), /加入申請を取得/);
+  }
+  assert.ok(calls.every(name => name === "club_review_queue"));
+  const args = { leagueId, requestId: row.request_id, reviewKey: row.review_key, approve: false };
+  calls.length = 0;
+  assert.equal((await league.reviewJoinRequest({ ...args, reviewKey: undefined })).invalidReceipt, true);
+  assert.equal(await loadService(client).league.reviewRecord(args), null);
+  assert.equal(await league.reviewRecord({ ...args, requestId: "invalid" }), null);
+  reply = { error: { code: "PGRST202" } };
+  await assert.rejects(league.reviewJoinRequest(args), error => error.code === "PGRST202");
+  reply = { data: null };
+  assert.equal(await league.reviewJoinRequest(args), null);
+  const malformed = [[row, row], [], [null], row];
+  for (const data of malformed) {
+    reply = { data };
+    assert.equal((await league.reviewJoinRequest(args)).invalidReceipt, true);
+  }
+  assert.deepEqual(calls, Array(2 + malformed.length).fill("decide_club_request"));
+});
+
 test("a club review rejects conflicting receipts instead of accepting the first row", async () => {
   const approved = { request_id: "r1", request_status: "approved" };
   const rejected = { ...approved, request_status: "rejected" };
@@ -134,4 +167,15 @@ test("a club review rejects conflicting receipts instead of accepting the first 
     const result = await service.league.reviewJoinRequest({ requestId: "r1", approve: true });
     assert.equal(result, data.length === 1 ? approved : null);
   }
+});
+
+test("a retired pending list prompts a reload without showing database errors or falling back", async () => {
+  const calls = [];
+  const service = loadService({ rpc: async name => {
+    calls.push(name);
+    return { error: { code: "42501", message: "internal-detail" } };
+  } });
+  await assert.rejects(service.league.listPendingJoinRequests({ leagueId: "club" }),
+    { message: "加入申請を取得できませんでした。再読み込みしてください。" });
+  assert.deepEqual(calls, ["list_pending_club_join_requests"]);
 });

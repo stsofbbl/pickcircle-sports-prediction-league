@@ -17,10 +17,6 @@ function harness({ role = "owner", code = "ABCDEF", share, canShare, copy, userI
   let user = userId ? { id: userId, clubRole: role } : null;
   const context = {
     URL, URLSearchParams, console,
-    createOnlineWorkspaceState: () => ({ event: { id: "" }, events: [], connection: {} }),
-    resetKoshienStartRoundDraft() {},
-    onlineKoshienCatalogSequence: 0,
-    onlineKoshienContextVersion: 0,
     onlineLeagueId: club.league_id,
     clubPathwayState: {
       mode: "", busy: false, message: "", messageKind: "", searchQuery: "", inviteCode: "",
@@ -40,15 +36,22 @@ function harness({ role = "owner", code = "ABCDEF", share, canShare, copy, userI
     },
     isSupabaseAuthEnabled: () => true,
     currentAuthUser: () => user,
+    onlineAuthUser: user,
+    renderAccountRole: () => {},
+    activateScopedLocalWorkspace: () => false,
+    captureOnlineKoshienScope: () => ({
+      userId: String(user?.id || ""), configLeagueId: context.onlineLeagueId, leagueId: context.onlineLeagueId,
+    }),
+    isOnlineKoshienScopeCurrent: (scope) => scope.userId === String(user?.id || "")
+      && scope.leagueId === context.onlineLeagueId,
     clubRoleLabel: (value) => value,
     escapeHtml: (value) => String(value),
     escapeAttr: (value) => String(value),
     render: () => {},
-    renderAccountRole() {}, renderLeagueAdminManager() {}, renderEvent() {},
-    renderActiveEventManager() {}, renderTournamentManageList() {},
   };
   assert.ok(start >= 0 && end > start);
   vm.runInNewContext(app.slice(start, end), context);
+  context.refreshOnlineKoshienCatalog = async () => {};
   const click = (action, leagueId = club.league_id) => context.handleClubPathwayAction({
     dataset: { clubAction: action, clubLeagueId: leagueId },
     closest: () => ({ querySelector: () => null }),
@@ -421,6 +424,71 @@ test("checking blocked history ignores pending requests for other clubs and trac
   assert.doesNotMatch(h.markup(), /前回の申請|data-club-action="request"/);
 });
 
+test("scoped decisions hide archived approval and verify the exact receipt", async () => {
+  for (const reviewable of [false, true]) for (const approve of [false, true]) {
+    for (const key of ["match", "wrong", null]) {
+      const h = reviewHarness(null);
+      const c = h.context;
+      const pending = { league_id: "club-1", request_id: "r1", requester_display_name: "退会済み", review_key: "match", reviewable };
+      c.clubPathwayState.pendingRequests = [pending];
+      const league = c.window.YosoDataService.league;
+      league.scopedReviews = true;
+      const calls = [];
+      league.reviewJoinRequest = async args => {
+        calls.push({ ...args });
+        return { league_id: "club-1", request_id: "r1", review_key: key, request_status: approve ? "approved" : "rejected" };
+      };
+      assert.equal(h.markup().includes('data-club-approve="true"'), reviewable);
+      assert.ok(h.markup().includes('data-club-approve="false"'));
+      await h.review(approve);
+      const expected = { requestId: "r1", leagueId: "club-1", reviewKey: "match", approve };
+      assert.deepEqual(calls, reviewable || !approve ? [expected] : []);
+      assert.equal(/承認しました|拒否しました/.test(h.markup()), (reviewable || !approve) && key === "match");
+    }
+  }
+});
+
+test("a lost review reads once, ignores stale contexts and never attributes another tab's action", async () => {
+  for (const [mode, expected, expectedReads] of [
+    ["other-tab", "現在の審査記録は拒否です。", 1],
+    ["other-club", "error", 1], ["pending", "error", 1],
+    ["switch-user", "updated", 1], ["switch-club", "updated", 1], ["demoted", "updated", 1],
+    ["mismatch", "error", 0], ["legacy", "error", 0],
+  ]) {
+    const h = reviewHarness(null);
+    const c = h.context;
+    const state = c.clubPathwayState;
+    const league = c.window.YosoDataService.league;
+    const row = state.pendingRequests[0];
+    Object.assign(row, { review_key: "match", reviewable: true });
+    league.scopedReviews = mode !== "legacy";
+    let writes = 0, reads = 0;
+    league.reviewJoinRequest = async () => {
+      writes++;
+      if (mode === "mismatch") return { ...row, review_key: "wrong", request_status: "approved" };
+      throw Error("offline");
+    };
+    league.reviewRecord = async () => {
+      reads++;
+      if (mode === "switch-user") h.setUser({ id: "other" });
+      if (mode === "switch-club") {
+        state.myClubs.push({ ...h.club, league_id: "club-2" });
+        c.onlineLeagueId = "club-2";
+      }
+      if (mode === "demoted") h.club.membership_role = "member";
+      if (mode.startsWith("switch") || mode === "demoted") state.message = "updated";
+      return { request_id: "r1", league_id: mode === "other-club" ? "club-2" : "club-1",
+        status: mode === "pending" ? "pending" : "rejected" };
+    };
+    await h.review(true);
+    assert.equal(writes, 1);
+    assert.equal(reads, expectedReads, mode);
+    assert.doesNotMatch(state.message, /承認しました|拒否しました/);
+    if (expected === "error") assert.equal(state.messageKind, "error", mode);
+    else assert.equal(state.message, expected, mode);
+  }
+});
+
 test("an uncertain review hides server details and retires only that application until refresh", async () => {
   for (const approve of [true, false]) for (const failure of ["offline", "42501", "PGRST202", "wrong-receipt"]) {
     const h = reviewHarness(null);
@@ -494,6 +562,63 @@ test("a list started before the review error cannot restore a stale button", asy
   league.listPendingJoinRequests = async () => [row];
   assert.equal(await c.refreshClubPathwayData(), true);
   assert.match(h.markup(), /data-club-request-id="r1"/);
+});
+
+test("scoped review reconciles a refreshed row once and rejects a late queue during the read", async () => {
+  for (const rotate of [false, true]) {
+    const h = reviewHarness(null);
+    const c = h.context;
+    const state = c.clubPathwayState;
+    const league = c.window.YosoDataService.league;
+    league.scopedReviews = true;
+    const row = { league_id: "club-1", request_id: "r1", review_key: "first", reviewable: true };
+    const other = { ...row, request_id: "r2", review_key: "other" };
+    state.pendingRequests = [row, other];
+    let writes = 0, reads = 0, stale, finish;
+    league.listPendingJoinRequests = async () => [row, other];
+    league.reviewJoinRequest = async () => {
+      writes++;
+      await c.refreshClubPathwayData();
+      throw Error("offline");
+    };
+    league.reviewRecord = async () => {
+      reads++;
+      if (rotate) {
+        league.listPendingJoinRequests = async () => [{ ...row, review_key: "rotated" }, other];
+        await c.refreshClubPathwayData();
+      } else {
+        league.listPendingJoinRequests = () => new Promise(resolve => { finish = resolve; });
+        stale = c.refreshClubPathwayData();
+      }
+      return { request_id: "r1", league_id: "club-1", status: "approved" };
+    };
+    await h.review(true);
+    assert.equal(writes, 1);
+    assert.equal(reads, 1);
+    if (rotate) {
+      assert.equal(state.pendingRequests[0].review_key, "rotated");
+      assert.doesNotMatch(state.message, /承認です|承認しました/);
+    } else {
+      finish([row, other]);
+      await stale;
+      assert.equal(state.message, "現在の審査記録は承認です。");
+      assert.doesNotMatch(h.markup(), /data-club-request-id="r1"/);
+    }
+    assert.match(h.markup(), /data-club-request-id="r2"/);
+  }
+});
+
+test("an already removed row can still confirm the decision for its current administrator", async () => {
+  const h = reviewHarness(null);
+  const state = h.context.clubPathwayState;
+  const [pending] = state.pendingRequests;
+  h.context.window.YosoDataService.league.reviewJoinRequest = async () => {
+    await h.context.refreshClubPathwayData();
+    return { ...pending, request_status: "approved" };
+  };
+  await h.review(true);
+  assert.match(state.message, /承認しました/);
+  assert.equal(state.pendingRequests.length, 0);
 });
 
 test("review refresh hides internal details and retires controls on any failed list", async () => {
@@ -635,7 +760,41 @@ test("a resume membership check and a full refresh respect the newer revocation"
     assert.equal(await newer, true);
     if (!oldFinishesFirst) await finishOld();
     assert.equal(c.activeClubRecord().membership_role, "member");
+    assert.equal(c.onlineAuthUser.role, "member");
+    assert.equal(c.onlineAuthUser.clubRole, "member");
     assert.equal(state.pendingRequests.length, 0);
+  }
+});
+
+test("a failed history read cannot preserve owner rights after a change to co-owner", async () => {
+  const { club, c, state, league } = resumeReviewHarness();
+  league.listMyClubs = async () => [{ ...club, membership_role: "admin" }];
+  league.listMyJoinRequests = async () => { throw Error("offline"); };
+  assert.equal(await c.refreshPendingClubMembershipOnResume(), false);
+  assert.equal(c.onlineAuthUser.clubRole, "co_owner");
+  assert.equal(c.onlineAuthUser.role, "admin");
+  assert.equal(state.pendingRequests.length, 1);
+  assert.equal(state.myRequests[0].request_status, "pending");
+});
+
+test("failed confirmation for another club does not undo a verified demotion", async () => {
+  for (const offline of [true, false]) {
+    const { club, c, state, league } = resumeReviewHarness();
+    const previous = state.myRequests;
+    let reads = 0;
+    league.listMyJoinRequests = async () => [{ ...previous[0], request_status: "approved" }];
+    league.listMyClubs = async () => {
+      if (++reads === 1) return [{ ...club, membership_role: "member" }];
+      if (offline) throw Error("offline");
+      return [{}];
+    };
+    assert.equal(await c.refreshPendingClubMembershipOnResume(), false);
+    assert.equal(reads, 2);
+    assert.equal(c.onlineAuthUser.clubRole, "member");
+    assert.equal(c.activeClubRecord().membership_role, "member");
+    assert.equal(state.pendingRequests.length, 0);
+    assert.equal(state.myRequests, previous);
+    assert.doesNotMatch(state.message, /承認されました/);
   }
 });
 
@@ -643,7 +802,8 @@ function roleHarness() {
   const h = resumeReviewHarness();
   const { c } = h;
   Object.assign(c, {
-    authRecoveryMode: false,
+    authRecoveryMode: false, onlineKoshienCatalogSequence: 0,
+    invalidateOnlineKoshienScope() {},
     onlineAuthUser: { id: "user-1", displayName: "Viewer", role: "admin", clubRole: "owner" },
     onlineLeagueMembers: [
       { userId: "user-1", displayName: "Viewer", role: "owner" },
@@ -662,11 +822,15 @@ function roleHarness() {
     ["function currentAuthUser()", "function clearAuthSessionStorage()"],
     ["function renderAuthState()", "function isSupabaseAuthEnabled()"],
     ["function isClubOwner()", "function activeClubRecord()"],
-    ["function renderLeagueAdminManager()", "async function changeLeagueAdminRole"],
+    ["function renderLeagueAdminManager()", "function beginOnlineLeagueAdminOperation()"],
   ]) {
     assert.ok(app.indexOf(to) > app.indexOf(from), to);
     vm.runInNewContext(app.slice(app.indexOf(from), app.indexOf(to)), c);
   }
+  c.render = () => {
+    c.renderClubPathways();
+    c.renderLeagueAdminManager();
+  };
   c.renderAuthState();
   c.renderLeagueAdminManager();
   c.els.accountDisplayNameInput.value = "編集中";
@@ -690,7 +854,7 @@ test("confirmed demotion removes account and member controls even when history f
   }
 });
 
-test("resume applies verified access loss without confirming another club or granting new rights", async () => {
+test("resume keeps verified restrictions on failed confirmation and a later member session stays restricted", async () => {
   for (const role of ["admin", "co_owner", null]) {
     const { c, league, club, state } = roleHarness();
     const previous = state.myRequests;
