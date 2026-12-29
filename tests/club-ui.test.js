@@ -73,7 +73,7 @@ test("a pending invitation survives email confirmation and expires after one day
 test("a pending join request can refresh into the first approved club", () => {
   assert.match(app, /data-club-action="refresh-membership"/);
   assert.match(app, /Ownerの承認待ち/);
-  assert.match(app, /if \(!activeClubRecord\(\) && requestedClub\?\.league_id\) saveActiveClub\(requestedClub\)/);
+  assert.match(app, /const requestedClub = (?:activeClubRecord\(\)|selected) \|\| clubs\[0\];[\s\S]{0,160}if \(requestedClub\?\.league_id && \((?:!selected \|\| )?!scope\.configLeagueId \|\| !scope\.leagueId\)\)/);
   assert.match(app, /const joinedFirstClub = !hadActiveClub && Boolean\(activeClub\)/);
   assert.match(app, /if \(!refreshed\) throw new Error\(clubPathwayState\.message/);
   assert.match(app, /if \(joinedFirstClub\) await loadKoshienOnlineState\(\{ force: true \}\)/);
